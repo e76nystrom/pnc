@@ -4,11 +4,16 @@ from wx.lib.splitter import MultiSplitterWindow
 import cairo
 import wx.lib.wxcairo as wxcairo
 from math import radians, pi
-from geometry import (ARC, LINE, Line, xyDist)
+from geometry import (ARC, LINE, Line, MAX_VALUE, MIN_VALUE, xyDist)
 from orientation import (O_CENTER, O_LOWER_LEFT, O_LOWER_RIGHT, O_MAX, O_POINT,
                          O_UPPER_LEFT, O_UPPER_RIGHT)
 from orientation import (REF_OVERALL, REF_MATERIAL, REF_FIXTURE)
 from geometry import Point as Pt
+
+from pathlib import Path
+from AlibrePanel import AlibreBridgePanel
+
+dll_path = Path(r"C:\Development\Python\Pnc\Alibre\x64\ReleaseDLL\Alibre.dll")
 
 def fieldList(panel, sizer, fields, col=1):
     total = len(fields)
@@ -45,7 +50,7 @@ def addFieldText(panel, sizer, label, key, fmt=None, keyText=None):
         # if keyText is not None:
         #     cfg.initInfo(keyText, txt)
 
-    tc = wx.TextCtrl(panel, -1, "", size=(panel.width, -1), \
+    tc = wx.TextCtrl(panel, -1, "", size=(panel.width, -1),
                      style=wx.TE_PROCESS_ENTER)
     tc.Bind(wx.EVT_TEXT_ENTER, panel.OnEnter)
     sizer.Add(tc, flag=wx.ALL, border=2)
@@ -62,7 +67,7 @@ def addField(panel, sizer, label, index, fmt=None, size=None):
         sizer.Add(txt, flag=wx.ALL|wx.ALIGN_RIGHT|\
                   wx.ALIGN_CENTER_VERTICAL, border=2)
 
-    tc = wx.TextCtrl(panel, -1, "", size=size, \
+    tc = wx.TextCtrl(panel, -1, "", size=size,
                      style=wx.TE_PROCESS_ENTER)
     tc.Bind(wx.EVT_TEXT_ENTER, panel.OnEnter)
     sizer.Add(tc, flag=wx.ALL, border=2)
@@ -106,11 +111,11 @@ def addComboBox(panel, sizer, label, index, action, border=2,
 
     (indexList, choiceList, text) = action()
     if (indexList is not None) and (choiceList is not None):
-        combo = ComboBox(panel, label, indexList, choiceList, \
-                         id=-1, value=choiceList[0], choices=choiceList, \
+        combo = ComboBox(panel, label, indexList, choiceList,
+                         id=-1, value=choiceList[0], choices=choiceList,
                          style=wx.CB_READONLY)
     else:
-        combo = ComboBox(panel, label, indexList, choiceList, \
+        combo = ComboBox(panel, label, indexList, choiceList,
                          id=-1, style=wx.CB_READONLY)
         
     combo.text = text
@@ -137,7 +142,7 @@ def addDialogButton(panel, sizer, idx, action=None, border=5):
     return btn
 
 class ComboBox(wx.ComboBox):
-    def __init__(self, parent, label, indexList=None,  choiceList=None, \
+    def __init__(self, parent, label, indexList=None,  choiceList=None,
                  *args, **kwargs):
         self.label = label
         self.indexList = indexList
@@ -154,11 +159,11 @@ class ComboBox(wx.ComboBox):
         #     print("indexList", self.indexList)
         return str(rtnVal)
     
-    def SetValue(self, val):
-        if isinstance(val, str):
-            val = int(val)
+    def SetValue(self, text):
+        if isinstance(text, str):
+            text = int(text)
         for (n, index) in enumerate(self.indexList):
-            if val == index:
+            if text == index:
                 self.SetSelection(n)
                 # if self.text is not None:
                 #     print("label \"%s\" SetValue %d text \"%s\" index %d" % \
@@ -209,7 +214,7 @@ class OpenDialog(wx.Dialog):
         self.path = None
         self.args = None
         pos = frame.GetPosition()
-        wx.Dialog.__init__(self, frame, -1, "Open", pos, \
+        wx.Dialog.__init__(self, frame, -1, "Open", pos,
                            wx.DefaultSize, wx.DEFAULT_DIALOG_STYLE)
 
         self.sizerV = sizerV = wx.BoxSizer(wx.VERTICAL)
@@ -218,30 +223,30 @@ class OpenDialog(wx.Dialog):
         btn.Bind(wx.EVT_BUTTON, self.onOpenFile)
         sizerV.Add(btn, 0, wx.ALL|wx.ALIGN_CENTER_HORIZONTAL, 3)
 
-        self.fileName = txt = wx.TextCtrl(self, wx.ID_ANY, "", \
+        self.fileName = txt = wx.TextCtrl(self, wx.ID_ANY, "",
                                           style=wx.TE_READONLY)
         sizerV.Add(txt, 0, wx.ALL|wx.ALIGN_CENTER_HORIZONTAL, 3)
         
         sizerG = wx.FlexGridSizer(cols=2, rows=0, vgap=0, hgap=0)
 
-        # self.fields = ( \
-        #     ("cReference", None, 'c', self.setupRef), \
+        # self.fields = (
+        #     ("cReference", None, 'c', self.setupRef),
         # )
         # fieldList(self, sizerG, self.fields)
 
-        self.refLayer = addComboBox(self, sizerG, "Ref Layer", \
+        self.refLayer = addComboBox(self, sizerG, "Ref Layer",
                                          None, self.setupLayers)
         self.refLayer.Bind(wx.EVT_COMBOBOX, self.onRefLayer)
 
-        self.materialLayer = addComboBox(self, sizerG, "Material Layer", \
+        self.materialLayer = addComboBox(self, sizerG, "Material Layer",
                                          None, self.setupLayers)
         self.materialLayer.Bind(wx.EVT_COMBOBOX, self.onMaterialLayer)
 
-        self.comboLoc = addComboBox(self, sizerG, "Ref Loc", None, \
+        self.comboLoc = addComboBox(self, sizerG, "Ref Loc", None,
                                     self.setupRef)
         self.comboLoc.Bind(wx.EVT_COMBOBOX, self.onCombo)
 
-        self.comboType = addComboBox(self, sizerG, "Ref Type", None, \
+        self.comboType = addComboBox(self, sizerG, "Ref Type", None,
                                  self.setupRefType)
         self.comboType.Bind(wx.EVT_COMBOBOX, self.onComboType)
 
@@ -390,12 +395,13 @@ class MainFrame(wx.Frame):
     def __init__(self, parent, cfg, title):
         self.cfg = cfg
         self.dirName = None
-        super(MainFrame, self).__init__(parent, title = title, \
+        super(MainFrame, self).__init__(parent, title = title,
                                         style=wx.DEFAULT_FRAME_STYLE)
 
         self.SetSize((400, 300))
         self.Bind(wx.EVT_CLOSE, self.onClose)
         menuSetup(self)
+
         self.InitUI()
 
     def onClose(self, event):
@@ -410,8 +416,8 @@ class MainFrame(wx.Frame):
         mainPanel.SetSizer(mainSizer)
 
         splitWindow = \
-            wx.SplitterWindow(mainPanel, wx.ID_ANY, \
-                              style=wx.SP_3D | wx.SP_BORDER | \
+            wx.SplitterWindow(mainPanel, wx.ID_ANY,
+                              style=wx.SP_3D | wx.SP_BORDER |
                               wx.SP_LIVE_UPDATE | wx.SP_THIN_SASH)
         splitWindow.SetBackgroundColour('Light Blue')
         splitWindow.SetMinimumPaneSize(20)
@@ -422,17 +428,21 @@ class MainFrame(wx.Frame):
         leftPanel.SetSizer(leftSizer)
         
         # left top
+        frame_sizer = wx.BoxSizer(wx.VERTICAL)
+        frame_sizer.Add(self.alibre_panel, 1, wx.EXPAND)
+        self.SetSizer(frame_sizer)
+        self.Layout()
 
         panelSize = wx.Size(200, 200)
         
-        self.leftPanel1 = leftPanel1 = wx.Panel(leftPanel, wx.ID_ANY, \
+        self.leftPanel1 = leftPanel1 = wx.Panel(leftPanel, wx.ID_ANY,
                                                 style=wx.BORDER_SIMPLE)
         # leftPanel1.SetMinClientSize(panelSize)
         leftPanel1.SetBackgroundColour('Light Gray')
         leftSizer1 = wx.BoxSizer(wx.VERTICAL)
         leftPanel1.SetSizer(leftSizer1)
 
-        txt = wx.StaticText(leftPanel1, wx.ID_ANY, "Panel 1") #, \
+        txt = wx.StaticText(leftPanel1, wx.ID_ANY, "Panel 1") #,
 #                                style=wx.ALIGN_CENTER_HORIZONTAL)
         leftSizer1.Add(txt, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.ALL, 2)
 
@@ -440,13 +450,13 @@ class MainFrame(wx.Frame):
 
         # left middle
         
-        self.leftPanel2 = leftPanel2 = wx.Panel(leftPanel, wx.ID_ANY, \
+        self.leftPanel2 = leftPanel2 = wx.Panel(leftPanel, wx.ID_ANY,
                                                 style=wx.BORDER_SIMPLE)
         # leftPanel2.SetMinClientSize(panelSize)
         leftSizer2 = wx.BoxSizer(wx.VERTICAL)
         leftPanel2.SetSizer(leftSizer2)
 
-        txt = wx.StaticText(leftPanel2, wx.ID_ANY, "Panel 2", \
+        txt = wx.StaticText(leftPanel2, wx.ID_ANY, "Panel 2",
                                 style=wx.ALIGN_CENTER_HORIZONTAL)
         leftSizer2.Add(txt, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.ALL, 2)
 
@@ -454,13 +464,13 @@ class MainFrame(wx.Frame):
         
         # left bottom
         
-        self.leftPanel3 = leftPanel3 = wx.Panel(leftPanel, wx.ID_ANY, \
+        self.leftPanel3 = leftPanel3 = wx.Panel(leftPanel, wx.ID_ANY,
                                                 style=wx.BORDER_SIMPLE)
         # leftPanel3.SetMinClientSize(panelSize)
         leftSizer3 = wx.BoxSizer(wx.VERTICAL)
         leftPanel3.SetSizer(leftSizer3)
 
-        txt = wx.StaticText(leftPanel3, wx.ID_ANY, "Panel 3", \
+        txt = wx.StaticText(leftPanel3, wx.ID_ANY, "Panel 3",
                                 style=wx.ALIGN_CENTER_HORIZONTAL)
         leftSizer3.Add(txt, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.ALL, 2)
 
@@ -507,7 +517,7 @@ class MainFrame1(wx.Frame):
     def __init__(self, parent, cfg, title):
         self.cfg = cfg
         self.dirName = None
-        super(MainFrame1, self).__init__(parent, title = title, \
+        super(MainFrame1, self).__init__(parent, title = title,
                                          style=wx.DEFAULT_FRAME_STYLE)
 
         self.SetSize((800, 600))
@@ -519,9 +529,9 @@ class MainFrame1(wx.Frame):
         self.mainPanel.SetSizer(mainSizer)
 
         self.splitWindow = \
-            wx.SplitterWindow(self.mainPanel, wx.ID_ANY, \
-                              style=wx.SP_3D | wx.SP_BORDER | \
-                              wx.SP_LIVE_UPDATE | wx.SP_NOBORDER | \
+            wx.SplitterWindow(self.mainPanel, wx.ID_ANY,
+                              style=wx.SP_3D | wx.SP_BORDER |
+                              wx.SP_LIVE_UPDATE | wx.SP_NOBORDER |
                               wx.SP_THIN_SASH)
         self.splitWindow.SetBackgroundColour("Light Gray")
         self.splitWindow.SetForegroundColour(wx.Colour(255, 0, 0))
@@ -534,18 +544,18 @@ class MainFrame1(wx.Frame):
             self.leftPanel.SetSizer(leftSizer)
         else:
             self.leftPanel = \
-                MultiSplitterWindow(self.splitWindow, \
+                MultiSplitterWindow(self.splitWindow,
                                     style=wx.SP_LIVE_UPDATE)
             self.leftPanel.SetOrientation(wx.VERTICAL)
 
         # top
 
-        self.leftPanel1 = wx.Panel(self.leftPanel, wx.ID_ANY, \
+        self.leftPanel1 = wx.Panel(self.leftPanel, wx.ID_ANY,
                                 style=wx.BORDER_SIMPLE)
         leftSizer1 = wx.BoxSizer(wx.VERTICAL)
         self.leftPanel1.SetSizer(leftSizer1)
 
-        label_1 = wx.StaticText(self.leftPanel1, wx.ID_ANY, "Panel 1", \
+        label_1 = wx.StaticText(self.leftPanel1, wx.ID_ANY, "Panel 1",
                                 style=wx.ALIGN_CENTER_HORIZONTAL)
         leftSizer1.Add(label_1, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.ALL, 2)
 
@@ -556,12 +566,12 @@ class MainFrame1(wx.Frame):
 
         # middle
 
-        self.leftPanel2 = wx.Panel(self.leftPanel, wx.ID_ANY, \
+        self.leftPanel2 = wx.Panel(self.leftPanel, wx.ID_ANY,
                                 style=wx.BORDER_SIMPLE)
         leftSizer2 = wx.BoxSizer(wx.VERTICAL)
         self.leftPanel2.SetSizer(leftSizer2)
 
-        label_2 = wx.StaticText(self.leftPanel2, wx.ID_ANY, "Panel 2", \
+        label_2 = wx.StaticText(self.leftPanel2, wx.ID_ANY, "Panel 2",
                                 style=wx.ALIGN_CENTER_HORIZONTAL)
         leftSizer2.Add(label_2, 0,  wx.ALIGN_CENTER_HORIZONTAL | wx.ALL, 2)
 
@@ -572,11 +582,11 @@ class MainFrame1(wx.Frame):
 
         # bottom
 
-        self.leftPanel3 = wx.Panel(self.leftPanel, wx.ID_ANY, \
+        self.leftPanel3 = wx.Panel(self.leftPanel, wx.ID_ANY,
                                 style=wx.BORDER_SIMPLE)
         leftSizer3 = wx.BoxSizer(wx.VERTICAL)
         self.leftPanel3.SetSizer(leftSizer3)
-        label_3 = wx.StaticText(self.leftPanel3, wx.ID_ANY, "Panel 3", \
+        label_3 = wx.StaticText(self.leftPanel3, wx.ID_ANY, "Panel 3",
                                 style=wx.ALIGN_CENTER_HORIZONTAL)
         leftSizer3.Add(label_3, 0,  wx.ALIGN_CENTER_HORIZONTAL | wx.ALL, 2)
 
@@ -584,6 +594,12 @@ class MainFrame1(wx.Frame):
             leftSizer.Add(self.leftPanel3, 1, wx.ALL | wx.EXPAND, 2)
         else:
             self.leftPanel.AppendWindow(self.leftPanel3)
+
+        self.alibrePanel = AlibreBridgePanel(self.leftPanel, self, dll_path=dll_path,
+                                             on_data_loaded=self.handleAlibreData)        
+
+        self.leftPanel.AppendWindow(self.alibrePanel)
+
 
         # right
 
@@ -617,6 +633,12 @@ class MainFrame1(wx.Frame):
 
     def onOpen(self, e):
         onOpen(self, e)
+
+    def handleAlibreData(self, data: dict, seg: list):
+        part_name = data.get("part", "Unknown")
+        print(f"Received CAD data for: {part_name}")
+        self.bitmapPanel.setupAlibre(seg)
+        print('done setupAlibre')
 
 # class PlotFrame(wx.Frame):
 #     def __init__(self, mainFrame, title, parent=None):
@@ -655,6 +677,15 @@ class MainFrame1(wx.Frame):
 class BitmapPanel(wx.Panel):
     def __init__(self, mainFrame, parent=None):
         wx.Panel.__init__(self, parent, id=wx.ID_ANY)
+        self.minX = self.minY = MAX_VALUE
+        self.maxX = self.maxY = MIN_VALUE
+        self.rangeX = self.rangeY = 0
+        self.offsetX = self.offsetY = 0
+        self.scale = self.scaleInc = 0
+
+        self.marginX = 2
+        self.marginY = 2
+
         self.parent = parent
         self.mainFrame = mainFrame
         self.Bind(wx.EVT_PAINT, self.onPaint)
@@ -720,9 +751,9 @@ class BitmapPanel(wx.Panel):
                   (self.minX, self.minY, self.maxX, self.maxY))
             self.objects = dxf.getObjects()
 
-        self.marginX = 2
-        self.marginY = 2
+        self.setupCommon()
 
+    def setupCommon(self):
         self.rangeX = rangeX = self.maxX - self.minX
         self.rangeY = rangeY = self.maxY - self.minY
         print("rangeX %7.3f rangeY %7.3f" % (rangeX, rangeY))
@@ -741,6 +772,31 @@ class BitmapPanel(wx.Panel):
         self.offsetX = int((size.x - rangeX * scale) / 2 - self.minX * scale)
         self.offsetY = int((size.y + rangeY * scale) / 2 + self.minY * scale)
         self.render()
+
+    def setupAlibre(self, seg):
+        print("setupAlibre")
+        self.objects = seg
+        self.minX = MAX_VALUE
+        self.maxX = MIN_VALUE
+        self.minY = MAX_VALUE
+        self.maxY = MIN_VALUE
+
+        for l in seg:
+            if l.lType == LINE:
+                self.maxX = max(self.maxX, l.p0.x, l.p1.x)
+                self.minX = min(self.minX, l.p0.x, l.p1.x)
+                self.maxY = max(self.maxY, l.p0.y, l.p1.y)
+                self.minY = min(self.minY, l.p0.y, l.p1.y)
+
+            elif l.lType == ARC:
+                self.maxX = max(self.maxX, l.p0.x, l.p1.x)
+                self.minX = min(self.minX, l.p0.x, l.p1.x)
+                self.maxY = max(self.maxY, l.p0.y, l.p1.y)
+                self.minY = min(self.minY, l.p0.y, l.p1.y)
+        print("minX %7.3f minY %7.3f maxX %7.3f maxY %7.3f" % \
+              (self.minX, self.minY, self.maxX, self.maxY))
+
+        self.setupCommon()
 
     def calcPos(self, p):
         (x, y) = p
@@ -785,7 +841,7 @@ class BitmapPanel(wx.Panel):
                 self.scale -= self.scaleInc
         self.offsetX = int(x - locX * self.scale)
         self.offsetY = int(locY * self.scale + y)
-        print("scale %7.2f offsetX %3d, offsetY %3d" % \
+        print("scale %7.2f offsetX %3d, offsetY %3d" %
               (self.scale, self.offsetX, self.offsetY))
         self.render()
 
@@ -885,7 +941,7 @@ class BitmapPanel(wx.Panel):
         ctx.paint()
 
         ctx.set_font_size(10)
-        ctx.select_font_face("Arial", cairo.FONT_SLANT_NORMAL, \
+        ctx.select_font_face("Arial", cairo.FONT_SLANT_NORMAL,
                              cairo.FONT_WEIGHT_NORMAL)
 
         ctx.set_source_rgb(0, 0, 0)  # Solid color
@@ -901,7 +957,7 @@ class BitmapPanel(wx.Panel):
                 # ctx.move_to(x, y)
                 (xc, yc) = self.calcPos(l.c)
                 ctx.new_sub_path()
-                ctx.arc(xc, yc, l.r * self.scale, \
+                ctx.arc(xc, yc, l.r * self.scale,
                         radians(360 - l.a1), radians(360 - l.a0))
 
         ctx.set_line_width(1)
@@ -918,7 +974,7 @@ class BitmapPanel(wx.Panel):
                 l.prt()
                 ctx.new_sub_path()
                 (xc, yc) = self.calcPos(l.c)
-                ctx.arc(xc, yc, l.r * self.scale, \
+                ctx.arc(xc, yc, l.r * self.scale,
                         radians(360 - l.a1), radians(360 - l.a0))
                 (x, y) = self.calcPos(l.c)
                 ctx.move_to(x - 5, y)

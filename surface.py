@@ -20,6 +20,7 @@ class Surface():
           ('surfoffset', self.setSurfOffset), \
           ('surfstepover', self.setStepOver), \
           ('surfedge', self.setEdge), \
+          ('surfdir', self.setDir). \
           # ('', self.), \
         )
         dprtSet(True)
@@ -37,6 +38,8 @@ class Surface():
 
     def setEdge(self, args):
         self.edge = self.cfg.evalFloatArg(args[1])
+
+    def setDir(self, args);
 
     def surface(self, args):
         cfg = self.cfg
@@ -59,7 +62,7 @@ class Surface():
 
         for seg in segments:
             if len(seg) != 4:
-                ePrint("surface wrong number if sides")
+                ePrint("surface wrong number of sides")
                 continue
             vert = []
             horiz = []
@@ -93,8 +96,8 @@ class Surface():
             self.path = []
             self.index = 0
             prev = None
-            w += endMillSize + 2*edge
-            h += 2*edge
+            w += endMillSize + 2 * edge
+            h += 2 * edge
             # dist = h - endMillSize
             dist = h
             passes = int(ceil(dist / stepOver))

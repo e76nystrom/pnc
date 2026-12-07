@@ -28,7 +28,7 @@ lCount = 0
 #Point = namedtuple('Point', ['x', 'y'])
 
 # class Point:
-#     def __init__(self, x, y):
+#     def __init__(self, x, y):<
 #         self.x = x
 #         self.y = y
 
@@ -200,9 +200,9 @@ oString[CW]     = "CW"
 oString[CCW]    = "CCW"
 
 def orientation(p1, p2, p3):
-    val = ((p2[1] - p1[1]) * (p3[0] - p2[0]) - \
+    val = ((p2[1] - p1[1]) * (p3[0] - p2[0]) -
            (p3[1] - p2[1]) * (p2[0] - p1[0]))
-    # dprt("val %9.6f p0 %6.3f, %6.3f p1 %6.3f, %6.3f p2 %6.3f, %6.3f" % \
+    # dprt("val %9.6f p0 %6.3f, %6.3f p1 %6.3f, %6.3f p2 %6.3f, %6.3f" %
     #       (val, p1[0], p2[1], p2[0], p2[1], p3[0], p3[1]))
     if abs(val) < MIN_ORIENTATION:
         return LINEAR
@@ -249,7 +249,7 @@ def findMinX(seg, dbg=False):
         dprt("findMinX")
     minX = MAX_VALUE
     minY = MAX_VALUE
-    index = None
+    index = -1
     for (i, l) in enumerate(seg):
         (x, y) = l.p0
         if dbg:
@@ -302,8 +302,8 @@ def pathDir(seg, dbg=False):
     #         prev = seg[index - 1]
     #         o = orientation(prev.p0, l.p0, l.p1)
     #         string = "%s %s %d dy %3.1f dx %3.1f p0 %7.4f, %7.4f " \
-    #             "p1 %7.4f %7.4f" % \
-    #             (oStr(direction), oStr(o), l.index, \
+    #             "p1 %7.4f %7.4f" %
+    #             (oStr(direction), oStr(o), l.index,
     #              dy, dx, x0, y0, x1, y1)
     #         draw.text(string, (x0 + dbg, y0 + dbg), .020)
     if dbg:
@@ -353,7 +353,7 @@ class Line():
     def yValue(self, x):
         if self.vertical:
             return self.b
-        return(self.m * x + self.b)
+        return self.m * x + self.b
 
     def swap(self):
         (self.p0, self.p1) = (self.p1, self.p0)
@@ -450,14 +450,14 @@ class Line():
             x = sqrt(dist * dist / (m * m + 1))
             y = m * x
         # dprt("linePoint")
-        # dprt("p0 (%7.3f, %7.3f) p1 (%7.3f, %7.3f)" % \
+        # dprt("p0 (%8.3f, %8.3f) p1 (%8.3f, %8.3f)" % \
         #         (x0, y0, x1, y1))
-        # dprt("x %7.3f y %7.3f" % (x, y))
+        # dprt("x %8.3f y %8.3f" % (x, y))
         if x1 < x0:
             x = -x
         if y1 < y0:
             y = -y
-        # dprt("x %7.3f y %7.3f" % (x, y))
+        # dprt("x %8.3f y %8.3f" % (x, y))
         return((x0 + x, y0 + y))
 
     def split(self, dist):
@@ -845,11 +845,11 @@ class Line():
 
     def prt(self, out=None, eol="\n", prefix=None):
         string = prefix if prefix is not None else ""
-        string += "%3d s%6.3f %6.3f e%6.3f %6.3f l %6.3f line %5.3f" % \
-            (self.index, self.p0.x, self.p0.y, \
-             self.p1.x, self.p1.y, self.length, \
+        string += "%3d s%8.3f %8.3f e%8.3f %8.3f l %8.3f line %8.3f" % \
+            (self.index, self.p0.x, self.p0.y,
+             self.p1.x, self.p1.y, self.length,
              xyDist(self.p0, self.p1))
-        string += " dx %6.3f dy %6.3f" % \
+        string += " dx %8.3f dy %8.3f" % \
             (self.p1.x - self.p0.x, self.p1.y - self.p0.y)
         if self.text != None:
             string += " " + self.text
@@ -865,12 +865,23 @@ class Arc():
     def __init__(self, c, r, a0, a1, i=-1, e=None, direction=CCW):
         self.c = newPoint(c)
         (cX, cY) = c
-        a0R = radians(a0)
-        a1R = radians(a1)
-        self.p0 = Point(cX + r * cos(a0R), \
-                        cY + r * sin(a0R))
-        self.p1 = Point(cX + r * cos(a1R), \
-                        cY + r * sin(a1R))
+        if isinstance(a0, (int, float)) and isinstance(a1, (int, float)):
+            a0R = radians(a0)
+            a1R = radians(a1)
+            self.p0 = Point(cX + r * cos(a0R),
+                            cY + r * sin(a0R))
+            self.p1 = Point(cX + r * cos(a1R),
+                            cY + r * sin(a1R))
+        else:
+            self.p0 = Point(a0[0], a0[1])
+            self.p1 = Point(a1[0], a1[1])
+            a0 = degrees(atan2(a0[1] - self.c.y, a0[0] - self.c.x))
+            if a0 < 0.0:
+                a0 += 360
+            a1 = degrees(atan2(a1[1] - self.c.y, a1[0] - self.c.x))
+            if a1 < 0.0:
+                a1 += 360
+
         if direction == CW:
             (self.p0, self.p1) = (self.p1, self.p0)
             self.swapped = True
@@ -881,7 +892,7 @@ class Arc():
         self.index = i
         self.r = r
         self.a0 = a0
-        if a1 == 0.0:
+        if abs(a1) < 1e-5:
             a1 = 360.0
         self.a1 = a1
         self.e = e
@@ -893,9 +904,9 @@ class Arc():
 
     def aStr(self):
         if not self.swapped:
-            return(self.a0)
+            return self.a0
         else:
-            return(self.a1)
+            return self.a1
 
     def aEnd(self):
         if not self.swapped:
@@ -978,7 +989,7 @@ class Arc():
             # d = dist
             # if not self.swapped:
             #     d = -d
-            dprt("swapped %5s dist %7.3f d %7.3f" % (self.swapped, dist, d))
+            dprt("swapped %5s dist %8.3f d %8.3f" % (self.swapped, dist, d))
         else:
             dist = abs(dist)
             if direction == CCW: # direction ccw
@@ -1024,9 +1035,9 @@ class Arc():
         else:
             d = self.fixDist(dist)
             if dbg:
-                pM = Point(self.c.x + self.r * cos(a), \
+                pM = Point(self.c.x + self.r * cos(a),
                            self.c.y + self.r * sin(a))
-                p = Point(self.c.x + (self.r + d) * cos(a), \
+                p = Point(self.c.x + (self.r + d) * cos(a),
                           self.c.y + (self.r + d) * sin(a))
                 d0 = orientation(self.p0, pM, self.p1)
                 d1 = orientation(self.p0, pM, p)
@@ -1037,9 +1048,9 @@ class Arc():
                     draw.drawCircle(self.p0, layer=l)
                     draw.drawCircle(pM, 0.020, layer=l)
                     draw.drawCircle(self.p1, 0.015, layer=l)
-                    draw.drawCircle(p, 0.030, layer=l, \
+                    draw.drawCircle(p, 0.030, layer=l,
                                     txt=('+', '-')[dist < 0.0])
-            return(self.c.x + (self.r + d) * cos(a), \
+            return(self.c.x + (self.r + d) * cos(a),
                    self.c.y + (self.r + d) * sin(a))
 
     def linePoint(self, dist):
@@ -1058,7 +1069,7 @@ class Arc():
             a = degrees(radians(self.a1) - arcLen)
         else:
             a = degrees(radians(self.a0) + arcLen)
-        # dprt("swapped %s a %7.3f" % (self.swapped, a))
+        # dprt("swapped %s a %8.3f" % (self.swapped, a))
         a0 = Arc(self.c, self.r, self.a0, a, self.index)
         a1 = Arc(self.c, self.r, a, self.a1, self.index)
         if self.swapped:
@@ -1197,7 +1208,7 @@ class Arc():
             a1 += 360.0
         if a0 <= a and a <= a1:
             d = xyDist(p, self.c)
-            # dprt("pDist %2d d %7.4f r %7.4f %7.4f " \
+            # dprt("pDist %2d d %7.4f r %7.4f %7.4f "
             #       "a0 %7.4f a %7.4f a1 %7.4f" % \
             #       (self.index, d, self.r, d - self.r, self.a0, a, self.a1))
             d -= self.r
@@ -1216,7 +1227,7 @@ class Arc():
                 a += 360.0
             t = a - self.a0
             dist = self.r * radians(t)
-        # dprt("startDist %d %7.4f t %5.1f a0 %5.1f a %5.1f a1 %5.1f " \
+        # dprt("startDist %d %7.4f t %5.1f a0 %5.1f a %5.1f a1 %5.1f "
         #       "swapped %s" % \
         #       (self.index, dist, t, self.a0, a, self.a1, self.swapped))
         return(dist)
@@ -1360,11 +1371,11 @@ class Arc():
 
     def prt(self, out=None, eol="\n", prefix=None):
         string = prefix if prefix is not None else ""
-        string += "%3d s%6.3f %6.3f e%6.3f %6.3f l %6.3f arc%s" \
-            " c%6.3f %6.3f r %5.3f %4.0f %4.0f" % \
-            (self.index, self.p0.x, self.p0.y, \
-             self.p1.x, self.p1.y, self.length, \
-             (' ', 's')[self.swapped], self.c.x, self.c.y, \
+        string += "%3d s%8.3f %8.3f e%8.3f %8.3f l %8.3f arc%s" \
+            " c%8.3f %8.3f r %5.3f %4.0f %4.0f" % \
+            (self.index, self.p0.x, self.p0.y,
+             self.p1.x, self.p1.y, self.length,
+             (' ', 's')[self.swapped], self.c.x, self.c.y,
              self.r, self.a0, self.a1)
         if out is None:
             dprt(string, end=eol)
@@ -1643,15 +1654,15 @@ def arcArc(l0, l1):
     if abs(abs(d0) - abs(r0)) < MIN_DIST: # if intersection
         # h = sqrt(r0 * r0 - d0 * d0)  # distance above center line
         h = 0
-        dprt("d %6.3f d0 %6.3f h %6.3f" % (d, d0, h))
+        dprt("d %8.3f d0 %8.3f h %8.3f" % (d, d0, h))
 
         cosA = dx / d
         sinA = dy / d
 
-        pa = Point(x0 + d0 * cosA + h * sinA, \
+        pa = Point(x0 + d0 * cosA + h * sinA,
                    y0 + d0 * sinA - h * cosA)
 
-        pb = Point(x0 + d0 * cosA - h * sinA, \
+        pb = Point(x0 + d0 * cosA - h * sinA,
                    y0 + d0 * sinA + h * cosA)
 
         da = xyDist(l0.p1, pa)
@@ -1703,7 +1714,7 @@ def lineLineArc(seg, l0, l1, dist, direction):
     if p is None:
         ePrint("+++ no intersection")
         return(None)
-    # dprt("%3s p %7.4f, %7.4f d0 %6.3f d1 %6.3f" % \
+    # dprt("%3s p %7.4f, %7.4f d0 %8.3f d1 %8.3f" % \
     #       (oStr(lDir), p[0], p[1], d0, d1))
     # dflush()
     # if draw is not None:
@@ -1812,8 +1823,8 @@ def inside(p, seg, dbg=False):
                     yCheck += cY
                     if dbg:
                         dprt("a0 %5.1f angle %5.1f a1 %5.1f " \
-                              "yCheck %6.3f %s" % \
-                              (l.a0, angle, l.a1, yCheck, \
+                              "yCheck %8.3f %s" % \
+                              (l.a0, angle, l.a1, yCheck,
                                ('cw', 'ccw')[l.swapped]))
                     if l.a0 < angle and angle <= l.a1: # if on arc
                         if y < yCheck: # if point below intersection
@@ -1855,7 +1866,7 @@ def pathLength(seg):
     # dprt()
     return(totalLength)
 
-def reverseSeg(seg, makeCopy=True):
+def reverseSeg(seg, makeCopy=True) -> list[int]:
     newSeg = []
     i = 0
     for l in reversed(seg):
@@ -1868,7 +1879,7 @@ def reverseSeg(seg, makeCopy=True):
         newSeg.append(l)
     return(newSeg)
 
-def splitArcs(seg, splitAngle=90, dbg=False):
+def splitArcs(seg, splitAngle=90, dbg=False) -> list[Arc]:
     if dbg:
         dprt("splitArcs in")
     newSeg = []
@@ -1963,7 +1974,7 @@ def combineArcs(seg):
                 if j + 1 >= segLen:
                     break
                 l0 = seg[j + 1]
-                if (l0.lType == ARC and l0.r == l.r and \
+                if (l0.lType == ARC and l0.r == l.r and
                     l0.c[0] == l.c[0] and l0.c[1] == l.c[1]):
                     # l0.prt()
                     j += 1
@@ -1996,8 +2007,8 @@ def combineArcs(seg):
     # dprt()
     return(newSeg)
 
-def createPath(seg, dist, outside, tabPoints=None, \
-               closed=True, ref=None, addArcs=False, \
+def createPath(seg, dist, outside, tabPoints=None,
+               closed=True, ref=None, addArcs=False,
                split=True, keepIndex=False, closeOpen=False, dbg=True):
     if dbg:
         dprt("createPath")
@@ -2041,7 +2052,7 @@ def createPath(seg, dist, outside, tabPoints=None, \
         curDir = pathDir(newSeg, dbg)
         if dbg:
             dprt("%s %s direction %s" % \
-                 (('normal', 'climb')[cfg.climb], \
+                 (('normal', 'climb')[cfg.climb],
                   ('inside', 'outside')[outside], oStr(curDir)))
 
         if outside:                 # outside ^    cw <-|
@@ -2055,7 +2066,7 @@ def createPath(seg, dist, outside, tabPoints=None, \
             dStr = xyDist(ref, newSeg[0].p0)
             dEnd = xyDist(ref, newSeg[-1].p1)
             if dbg:
-                dprt("ref (%7.3f %7.3f) dStr %7.3f dEnd %7.3f" %
+                dprt("ref (%8.3f %8.3f) dStr %8.3f dEnd %8.3f" %
                      (ref.x, ref.y, dStr, dEnd))
             if dEnd < dStr:
                 if dbg:
@@ -2117,7 +2128,7 @@ def createPath(seg, dist, outside, tabPoints=None, \
             dy0 = l1.p0.y - l.p0.y
             dx1 = l1.p1.x - l.p1.x
             dy1 = l1.p1.y - l.p1.y
-            print("p0 (%6.3f, %6.3f) p0 (%6.3f, %6.3f)" % (dx0, dy0, dx1, dy1))
+            print("p0 (%8.3f, %8.3f) p0 (%8.3f, %8.3f)" % (dx0, dy0, dx1, dy1))
         else:
             l1 = copy(l)
             
@@ -2160,7 +2171,7 @@ def createPath(seg, dist, outside, tabPoints=None, \
                 else:
                     if dbg:
                         dprt("dp %7.4f p %7.4f, %7.4f" % (dp, p[0], p[1]))
-    if segTabPoints is not None:
+    if segTabPoints is not None and len(segTabPoints) > 0:
         if dbg:
             dprt("tab points")
             for (n, p) in enumerate(segTabPoints):
@@ -2178,7 +2189,7 @@ def createPath(seg, dist, outside, tabPoints=None, \
         for l in segPath:
             l.prt()
             if prev is not None and prev.lType == LINE and l.lType == LINE:
-                arc = lineLineArc(segPath, prev, l, \
+                arc = lineLineArc(segPath, prev, l,
                                   cfg.endMillSize / 2.0, direction)
                 if arc is not None:
                     newPath.append(arc)
@@ -2359,7 +2370,7 @@ def printPoint(name, point):
 #             delta = a1 - a0
 #             steps = int(ceil(abs(delta) / inc))
 #             inc = delta / steps
-#             # dprt("%s delta %5.1f steps %d inc %6.3f" % \
+#             # dprt("%s delta %5.1f steps %d inc %8.3f" % \
 #             #       (dir, delta, steps, inc))
 #             j = 0
 #             while j < steps:

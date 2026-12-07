@@ -16,7 +16,8 @@ import subprocess
 import sys
 import traceback
 from collections import namedtuple
-from math import ceil, cos, floor, hypot, radians, sin, tan, atan2, degrees
+from math import ceil, cos, floor, radians, sin, tan, atan2, degrees
+# hypot,
 from os import getcwd
 from operator import itemgetter
 from enum import Enum
@@ -37,8 +38,9 @@ from ezdxf.enums import TextEntityAlignment
 import geometry
 from geometry import (ARC, LINE, CCW, CW, MAX_VALUE, MIN_DIST, MIN_VALUE,
                       Arc, Line, newPoint, combineArcs, createPath, inside,
-                      offset, oStr, pathDir, pathLength, reverseSeg,
+                      oStr, pathDir, pathLength, reverseSeg,
                       rotateMinDist, xyDist)
+# offset,
 from hershey import Font
 from mill import Mill
 from millLines import MillLine
@@ -212,7 +214,7 @@ OpenSeg = namedtuple('OpenSeg', ['first', 'seg', 'loc'])
 # dxf arcs are always counterclockwise.
 
 dprtSet(True)
-dprt("version %s" % (sys.version))
+dprt("version %s" % sys.version)
 
 class Config():
     def __init__(self):
@@ -255,26 +257,25 @@ class Config():
         self.dxfEntities = None # saved dxf entities
         self.breakLine = -1     # break line number
 
-        self.refValues = \
-            (\
+        self.refValues = (
              (REF_OVERALL,  "overall"),
              (REF_MATERIAL, "material"),
              (REF_FIXTURE,  "fixture"),
             )
 
-        self.orientationValues = (\
-            (O_UPPER_LEFT,   "upperleft"), \
-            (O_LOWER_LEFT,   "lowerleft"), \
-            (O_UPPER_RIGHT,  "upperright"), \
-            (O_LOWER_RIGHT,  "lowerright"), \
-            (O_CENTER,       "center"), \
-            (O_POINT,        "point"), \
+        self.orientationValues = (
+            (O_UPPER_LEFT,   "upperleft"),
+            (O_LOWER_LEFT,   "lowerleft"),
+            (O_UPPER_RIGHT,  "upperright"),
+            (O_LOWER_RIGHT,  "lowerright"),
+            (O_CENTER,       "center"),
+            (O_POINT,        "point"),
         )
 
-        self.holeOrderValues = (\
-            (HOLE_NEAREST, "nearest"), \
-            (HOLE_COLUMNS, "columns"), \
-            (HOLE_ROWS,    "rows"), \
+        self.holeOrderValues = (
+            (HOLE_NEAREST, "nearest"),
+            (HOLE_COLUMNS, "columns"),
+            (HOLE_ROWS,    "rows"),
         )
 
         self.dbg = False        # debugging output
@@ -324,6 +325,7 @@ class Config():
         self.startType = None
         self.dirType   = None
         self.pathPoint = None
+        self.pathStart = None
         self.pointName = ""
         self.leadAngle = None
         self.debugO    = 0
@@ -815,7 +817,7 @@ class Config():
                     cmd = arg[0].lower()
                     arg[0] = line
                     if self.lineNum == self.breakLine:
-                        dprt("break %d" % (self.breakLine))
+                        dprt("break %d" % self.breakLine)
                         dflush()
                     # try:
                     if True:
@@ -832,7 +834,7 @@ class Config():
                                     ePrint("error at line %d" % (self.lineNum))
                                     break
                             else:
-                                dprt("disabled")
+                                dprt(" disabled")
                         else:
                             ePrint("%2d %s" % (self.lineNum, l))
                             ePrint("invalid cmd %s" % cmd)
@@ -893,7 +895,7 @@ class Config():
             geometry.draw = draw
 
         draw.open(self.outFileName, self.drawDxf, self.drawSvg)
-        
+
         dxfInput = self.dxfInput
         if dxfInput is not None:
             if len(dxfInput.material) != 0:
@@ -922,7 +924,7 @@ class Config():
     def probeInit(self):
         probeFile = self.outFileName + "-prb.ngc"
         self.prb = prb = Mill(self, probeFile, False)
-        prb.write("(PROBEOPEN %s.prb)\n" % (probeFile))
+        prb.write("(PROBEOPEN %s.prb)\n" % probeFile)
         tool = self.probeTool
         if tool is not None:
             #out.blankLine()
@@ -997,8 +999,8 @@ class Config():
     def getLocation(self, args, result=None):
         if result is None:
             result = [0.0, 0.0, 0.0]
-        self.reLoc = (r"^.*? +([xyzXYZ])\s*([a-zA-Z0-9\(\)\.\-]+)\s*" \
-                      r"([xyzXYZ]*)\s*([a-zA-Z0-9\(\)\.\-]*)\s*" \
+        self.reLoc = (r"^.*? +([xyzXYZ])\s*([a-zA-Z0-9\(\)\.\-]+)\s*"
+                      r"([xyzXYZ]*)\s*([a-zA-Z0-9\(\)\.\-]*)\s*"
                       r"([xyzXYZ]*)\s*([a-zA-Z0-9\(\)\.\-]*)")
         match = re.match(self.reLoc, args[0])
         val = 0
@@ -1422,7 +1424,7 @@ class Config():
         self.slotNum += 1
         self.mill.write("(%s %2d width %0.3f length %0.3f "\
                         "at x %0.3f y %0.3f)\n" % \
-                        (comment, self.slotNum, width, length, \
+                        (comment, self.slotNum, width, length,
                          self.x, self.y))
         self.mill.write("(endMill %0.3f depth %0.3f depthPass %0.3f)\n" % \
                         (self.endMillSize, self.depth, self.depthPass))
@@ -1451,14 +1453,14 @@ class Config():
         # self.mill.write("(endMill %0.3f depth %0.3f depthPass %0.3f)\n" % \
         #           (self.endMillSize, self.depth, self.depthPass))
         if abs(width - self.endMillSize) < MIN_DIST:
-            points = ( \
-                       (self.x, self.y), \
+            points = (
+                       (self.x, self.y),
                        (self.x + length, self.y))
         else:
-            points = ( \
-                       (self.x, self.y), \
-                       (self.x + length, self.y), \
-                       (self.x + length, self.y + width), \
+            points = (
+                       (self.x, self.y),
+                       (self.x + length, self.y),
+                       (self.x + length, self.y + width),
                        (self.x, self.y + width))
         self.millSlot(points, width, length, 'xSlot')
         # ncInit()
@@ -1474,14 +1476,14 @@ class Config():
         #               "at x %0.3f y %0.3f)\n" % \
         #               (self.slotNum, width, length, self.x, self.y))
         if abs(width - self.endMillSize) < MIN_DIST:
-            points = ( \
-                       (self.x, self.y), \
+            points = (
+                       (self.x, self.y),
                        (self.x, self.y + length))
         else:
-            points = ( \
-                       (self.x, self.y), \
-                       (self.x, self.y + length), \
-                       (self.x + width, self.y + length), \
+            points = (
+                       (self.x, self.y),
+                       (self.x, self.y + length),
+                       (self.x + width, self.y + length),
                        (self.x + width, self.y))
         self.millSlot(points, width, length, 'ySlot')
         # self.mill.write("(endMill %0.3f depth %0.3f depthPass %0.3f)\n" % \
@@ -1505,24 +1507,31 @@ class Config():
         self.fixtureLayer = self.evalStringArg(args[1])
 
     def setRef(self, args):
-        if self.dxfInput is not None:
-            ePrint("set reference before dxf file opened")
-            self.error = True
-            return
+        # if self.dxfInput is not None:
+        #     ePrint("set reference before dxf file opened")
+        #     self.error = True
+        #     return
 
         val = args[1].lower()
         for (i, x) in self.refValues:
             if val == x:
                 self.reference = i
+                if self.dxfInput is not None:
+                    self.dxfInput.setOrientation(self.orientation,
+                                                 self.reference,
+                                                 self.refOffset)
                 break
 
     def setRefOffset(self, args):
-        if self.dxfInput is not None:
-            ePrint("set reference offset before dxf file opened")
-            self.error = True
-            return
+        # if self.dxfInput is not None:
+        #     ePrint("set reference offset before dxf file opened")
+        #     self.error = True
+        #     return
         if len(args) >= 2:
             self.refOffset = self.evalFloatArg(args[1])
+            if self.dxfInput is not None:
+                self.dxfInput.setOrientation(self.orientation, self.reference,
+                                             self.refOffset)
         else:
             self.refOffset = None
 
@@ -1546,6 +1555,7 @@ class Config():
         if self.dxfInput is not None:
             self.dxfInput.setOrientation(self.orientation, self.reference,
                                          self.refOffset, layer)
+
     def setXLimit(self, args):
         l = len(args)
         if l <= 1:
@@ -1589,7 +1599,7 @@ class Config():
         if self.compNumber is not None:
             dprt(" %s %s" % (self.compNumber, self.compComment), end="")
         dprt()
-            
+
         if self.orientation is None:
             self.error = True
             ePrint("orientation not set")
@@ -1641,7 +1651,7 @@ class Config():
         draw.open(self.baseName + "-O-" + str(self.debugO),
                   self.drawDxf, self.drawSvg)
         self.debugO += 1
-        
+
         self.dxfInput.setOrientation(self.orientation, self.reference,
                                      self.refOffset, self.orientationLayer)
 
@@ -1705,7 +1715,7 @@ class Config():
             for l in entities:
                 l.prt()
             self.dxfEntities = entities
-   
+
     def dxfPath(self, args):
         layer = self.getLayer(args)
         self.segments = self.dxfInput.getPath(layer)
@@ -1748,8 +1758,8 @@ class Config():
             if xyDist(seg[0].p0, seg[-1].p1) > MIN_DIST:
                 ePrint("dxfOutside - segment not closed skipping")
                 continue
-            (path, tabPoints) = createPath(seg, offset, True, self.tabPoints, \
-                                           addArcs=self.addArcs, \
+            (path, tabPoints) = createPath(seg, offset, True, self.tabPoints,
+                                           addArcs=self.addArcs,
                                            closeOpen = self.closeOpen)
             mp.millPath(path, tabPoints)
         self.tabPoints = []
@@ -1780,8 +1790,8 @@ class Config():
             if xyDist(seg[0].p0, seg[-1].p1) > MIN_DIST:
                 ePrint("dxfInside - segment not closed skipping")
                 continue
-            (path, tabPoints) = createPath(seg, offset, False, self.tabPoints, \
-                                           addArcs=self.addArcs, \
+            (path, tabPoints) = createPath(seg, offset, False, self.tabPoints,
+                                           addArcs=self.addArcs,
                                            closeOpen = self.closeOpen)
             mp.millPath(path, tabPoints)
         self.tabPoints = []
@@ -1790,7 +1800,8 @@ class Config():
         self.startType = None
         self.dirType = None
         self.pathPoint = None
-        
+
+        self.pathStart = None
         argLen = len(args)
         if (argLen == 1) or (argLen == 3):
             path = args[argLen - 1]
@@ -1798,10 +1809,15 @@ class Config():
             pathLookup = self.readDxfDim.getPathLookup()
             if path in pathLookup:
                 self.pathPoint = newPoint(pathLookup[path])
+                pathArgs = path.split("_")
+                if len(pathArgs) > 1:
+                    xVal = self.evalFloatArg(pathArgs[1])
+                    yVal = self.evalFloatArg(pathArgs[2])
+                    self.pathStart = newPoint((xVal, yVal))
                 return True
             else:
                 return False
-        
+
         if argLen != 2:
             return False
 
@@ -1852,6 +1868,10 @@ class Config():
                       (pathPoint.x, pathPoint.y, d0, p0.x, p0.y, d1,
                        p1.x, p1.y))
 
+            if min(d0, d1) > 0.5:
+                ePrint("pathPoint distance too far from point")
+                exit()
+
             reverse = d0 > d1
 
         newSeg = None
@@ -1897,7 +1917,7 @@ class Config():
                     aFwd = l.fwdAngle()
 
                 self.draw.drawCircle(p0, d=0.020)
-                    
+
                 aFwdD = self.aFix(degrees(aFwd))
                 aDiff = self.aFix(aFwdD - aPointD)
                 if (aDiff > 180) and (aDiff < 360):
@@ -1906,7 +1926,7 @@ class Config():
                     leadAngle = -RAD_90
                 aPt = aFwd + leadAngle
                 self.leadAngle = leadAngle
-                
+
                 if dbg:
                     l.prt()
                     print("%s pointAngle %3.0f aFwd %3.0f "
@@ -2004,7 +2024,7 @@ class Config():
                                   (aStr, aEnd), txtP, .025)
                     l1 = Arc((cx1, cy1), leadInRadius, aStr, aEnd, direction=d)
 
-                seg.insert(0, l1)
+                # seg.insert(0, l1)
                 draw.drawStart(l1)
 
                 if dbg:
@@ -2120,7 +2140,7 @@ class Config():
                                   (aEnd, aStr), txtP, .025)
                     d = CCW
                     l1 = Arc((cx1, cy1), leadOutRadius, aEnd, aStr, direction=d)
-                seg.append(l1)
+                # seg.append(l1)
 
                 if dbg:
                     dprt("\nlead out")
@@ -2216,11 +2236,18 @@ class Config():
         mp = self.getMillPath()
         for (i, seg) in enumerate(self.segments):
             self.leadAngle = None
-            
+
             dprt("dxfOpen seg %d len %d" % (i, len(seg)))
             for l in seg:
                 l.prt()
             dprt(">\n")
+
+            ps = self.pathStart
+            if ps is not None:
+                if ((xyDist(ps, seg[0].p0) > MIN_DIST) and
+                    (xyDist(ps, seg[-1].p1) > MIN_DIST)):
+                    ePrint("dxfOpen - segment start not found")
+                    continue
 
             if xyDist(seg[0].p0, seg[-1].p1) < MIN_DIST:
                 ePrint("dxfOpen - segment is closed skipping")
@@ -2259,7 +2286,7 @@ class Config():
             # point = self.openPoint(seg, dist)
 
             (path, tabPoints) \
-                = createPath(seg, dist, False, self.tabPoints, False, \
+                = createPath(seg, dist, False, self.tabPoints, False,
                              point, addArcs=self.addArcs)
             # else:
             #     path = seg
@@ -2277,9 +2304,9 @@ class Config():
         dprt("classifyOpen\n")
         sides = [ [] for i in range(OP_LEN)]
         limits = self.dxfInput
-        tmp = ((OP_T, limits.yMax), \
-               (OP_B, limits.yMin), \
-               (OP_R, limits.xMax), \
+        tmp = ((OP_T, limits.yMax),
+               (OP_B, limits.yMin),
+               (OP_R, limits.xMax),
                (OP_L, limits.xMin))
 
         dprt("open segments\n")
@@ -2411,7 +2438,7 @@ class Config():
         point = self.openPoint(seg, dist)
         self.draw.drawX(point)
         (path, tabPoints) \
-            = createPath(seg, dist, False, self.tabPoints, False, \
+            = createPath(seg, dist, False, self.tabPoints, False,
                          point, addArcs=self.addArcs)
         # else:
         #     path = seg
@@ -2455,7 +2482,7 @@ class Config():
                     print(reverse, colStart, i)
                     lastX = loc.x
                     if reverse:
-                        for j in range(i if i == iFinal else i-1, \
+                        for j in range(i if i == iFinal else i-1,
                                        colStart-1, -1):
                             result.append(dLoc[j])
                     else:
@@ -2475,7 +2502,7 @@ class Config():
                     print(reverse, rowStart, i)
                     lastY = loc.y
                     if reverse:
-                        for j in range(i if i == iFinal else i-1, \
+                        for j in range(i if i == iFinal else i-1,
                                        rowStart-1, -1):
                             result.append(dLoc[j])
                     else:
@@ -2493,7 +2520,7 @@ class Config():
     def dxfDrill(self, args, op=DRILL):
         dbg = False
         layer = self.getLayer(args)
-        drill = self.dxfInput.getHoles(layer, self.holeMin, self.holeMax, \
+        drill = self.dxfInput.getHoles(layer, self.holeMin, self.holeMax,
                                        dbg=False)
         self.ncInit()
         last = self.mill.last
@@ -2535,7 +2562,7 @@ class Config():
     def dxfDrillSort(self, args, op=DRILL):
         dbg = False
         layer = self.getLayer(args)
-        drill = self.dxfInput.getHoles(layer, self.holeMin, self.holeMax, \
+        drill = self.dxfInput.getHoles(layer, self.holeMin, self.holeMax,
                                        dbg=False)
         self.ncInit()
         last = self.mill.last
@@ -2553,7 +2580,7 @@ class Config():
                     print(reverse, colStart, i)
                     lastX = loc.x
                     if reverse:
-                        for j in range(i if i == iFinal else i-1, \
+                        for j in range(i if i == iFinal else i-1,
                                        colStart-1, -1):
                             result.append(dLoc[j])
                     else:
@@ -2588,7 +2615,7 @@ class Config():
                 sys.exit()
             self.mill.write("(drill size %6.3f hole size %6.3f "\
                             "holes %d)\n" % \
-                            (hSize, size * 2 + self.endMillSize, \
+                            (hSize, size * 2 + self.endMillSize,
                              len(d.loc)))
             # dLoc = d.loc
             # n = 1
@@ -2675,7 +2702,7 @@ class Config():
             result = self.orderHoles(d.loc)
             for n, loc in enumerate(result):
                 ncWrite("(hole %2d of %2d steps %d x %7.4f, y %7.4f)\n\n" % \
-                        (n, len(result), len(self.stepProfile), \
+                        (n, len(result), len(self.stepProfile),
                          loc[0], loc[1]))
                 last = loc
                 if self.pauseCenter:
@@ -2687,11 +2714,10 @@ class Config():
                 for (j, (depth, hSize)) in enumerate(self.stepProfile):
                     ncWrite("(step %d depth %6.4f size %6.4f)\n\n" % \
                             (j+1, depth, hSize))
-                    size = (hSize - self.endMillSize - \
-                            self.finishAllowance) / 2.0
+                    size = (hSize - self.endMillSize - self.finishAllowance) / 2.0
                     self.draw.hole((loc[0], loc[1]), hSize)
                     if size <= 0:
-                        ePrint("endmill %6.4f to big for hole %6.4f with "\
+                        ePrint("endmill %6.4f to big for hole %6.4f with " \
                                "finishAllowace %6.4f" % \
                                (self.endMillSize, hSize, self.finishAllowance))
                         sys.exit()
@@ -2723,7 +2749,7 @@ class Config():
         self.tapFeed = self.tapRpm / self.tapTpi
 
     def closeFiles(self, _):
-        self.dxfInput = None
+        # self.dxfInput = None
         self.holeCount = None
         self.count = 0
         if self.draw is not None:
@@ -2751,10 +2777,10 @@ class Config():
         fileName = l.split(' ', 1)[-1]
         if fileName.startswith('*'):
             if fileName.endswith("$"):
-                fileName = (self.baseName + fileName[1:-1] + \
+                fileName = (self.baseName + fileName[1:-1] +
                             ("%0.3f" % (self.drillSize))[2:])
             elif fileName.endswith("$M"):
-                fileName = (self.baseName + fileName[1:-2] + \
+                fileName = (self.baseName + fileName[1:-2] +
                             ("%0.3f" % (self.endMillSize))[2:] + "M")
             else:
                 fileName = self.baseName + fileName[1:]
@@ -2836,11 +2862,11 @@ class Config():
                 traceback.print_exc()
             sys.exit()
 
-    def evalFloatArg(self, arg):
+    def evalFloatArg(self, arg) -> float:
         try:
             argLC = arg.lower()
             if argLC == "none":
-                return(None)
+                sys.exit()
             metric = 1.0
             pos = argLC.find("mm")
             if  pos > 0:
@@ -2854,7 +2880,7 @@ class Config():
             if val is None:
                 val = float(eval(arg)) / metric
             dprt("evalFloatArg %s %7.4f" % (arg, val))
-            return(val)
+            return val
         except NameError:
             ePrint("nameError in %s" % arg)
         except SyntaxError:
@@ -3197,7 +3223,7 @@ class MillPath():
 
         dprt("passCount %d cfgDepth %6.4f depth %6.4f " \
               "depthPass %6.4f finalPass %6.4f" % \
-              (self.passCount, self.cfgDepth, self.depth, \
+              (self.passCount, self.cfgDepth, self.depth,
                self.depthPass, self.finalPass))
 
         self.rampPass = 0
@@ -3397,14 +3423,14 @@ class MillPath():
                 tabPos = self.totalLength
             dprt("%2d %d %s length %7.4f passLoc %7.4f, %7.4f " \
                   "pos %7.4f" % \
-                  (l.index, self.tabNum, ('str', 'end', 'rmp')[tabState], \
+                  (l.index, self.tabNum, ('str', 'end', 'rmp')[tabState],
                    length, self.passLoc, self.passLoc + length, tabPos))
             if tabState == T_START: # start tab
                 if tabPos < (self.passLoc + length): # if tab in this line
                     d = tabPos - self.passLoc
                     dprt("%d tabPos %6.3f passLoc %6.3f " \
                           "d %6.3f l %6.3f" % \
-                          (self.tabNum, tabPos, self.passLoc, \
+                          (self.tabNum, tabPos, self.passLoc,
                            d, length))
                     if d > MIN_DIST:
                         (l0, l1) = l.split(d)
@@ -3551,9 +3577,10 @@ class MillPath():
             if closed:
                 path0 = rotateMinDist(mill.last, path0)
             else:
-                if xyDist(mill.last, path0[-1].p0) < \
-                   xyDist(mill.last, path0[0].p0):
-                    path0 = reverseSeg(path0)
+                pass
+                # if xyDist(mill.last, path0[-1].p0) < \
+                #    xyDist(mill.last, path0[0].p0):
+                #     path0 = reverseSeg(path0)
 
         mill.write("(endMillSize %5.3f finishAllowance %5.3f)\n" % \
                    (cfg.endMillSize, cfg.finishAllowance))
@@ -3647,7 +3674,7 @@ class MillPath():
             self.calcPassRamp()
             if self.tab:
                 mill.write(" tabs %d w %5.3f d %5.3f r %5.3f" % \
-                          (self.tabs, self.tabWidth, \
+                          (self.tabs, self.tabWidth,
                            self.tabDepth, self.tabRamp))
             mill.write(")\n")
 
@@ -3708,8 +3735,8 @@ class Point():
     def prt(self):
         dprt("point %2d ends %d (%7.4f %7.4f) "\
              "connects line %2d:%d to %2d:%d" % \
-             (self.index, self.ends, self.p[0], self.p[1], \
-              self.lIndex[0], self.lEnd[0], \
+             (self.index, self.ends, self.p[0], self.p[1],
+              self.lIndex[0], self.lEnd[0],
               self.lIndex[1], self.lEnd[1]))
 
 class LinePoints():
@@ -3734,7 +3761,7 @@ class LinePoints():
         (p0, p1) = self.p
         dprt("line %2d from p0 %2d l0 %2d l1 %2d " \
              "to p1 %2d l0 %2d l1 %2d" % \
-             (self.index, p0.index, p0.lIndex[0], p0.lIndex[1], \
+             (self.index, p0.index, p0.lIndex[0], p0.lIndex[1],
               p1.index, p1.lIndex[0], p1.lIndex[1]))
 
     def swap(self):
@@ -3872,7 +3899,7 @@ class Dxf():
                     dprt("o (x0 %7.4f y0 %7.4f) (x1 %7.4f y1 %7.4f) %s" % \
                          (x0, y0, x1, y1, layer))
                     self.minMax.line(x0, y0, x1, y1)
-         
+
             elif dxfType == 'CIRCLE':
                 if layer == cfg.fixtureLayer:
                     continue
@@ -3936,7 +3963,7 @@ class Dxf():
             dprt("layer %-12s count %2d" % (key, info.count))
         dprt()
 
-    def setOrientation(self, orientation=O_UPPER_LEFT, ref=REF_OVERALL, \
+    def setOrientation(self, orientation=O_UPPER_LEFT, ref=REF_OVERALL,
                        refOffset=0, layer=None):
         xMax = xMin = yMax = yMin = 0
 
@@ -4017,14 +4044,14 @@ class Dxf():
         self.yMax += self.yOffset
 
         dprt("orientation %d %s xOffset %7.4f yOffset %7.4f" % \
-             (orientation, self.cfg.orientationValues[orientation][1], \
+             (orientation, self.cfg.orientationValues[orientation][1],
               self.xOffset, self.yOffset))
 
     def fix(self, point):
         (x, y) = point
         # x = int(x * 10000) / 10000.0
         # y = int(y * 10000) / 10000.0
-        return(newPoint((self.xMul * x + self.xOffset, \
+        return(newPoint((self.xMul * x + self.xOffset,
                          self.yMul * y + self.yOffset)))
 
     def scale(self, point, scale=1):
@@ -4096,8 +4123,8 @@ class Dxf():
                         found = False
                         for i, (tmpX, tmpY, tmpA0, tmpA1, tmpRad) in \
                             enumerate(arcs):
-                            if ((abs(xCen - tmpX) < MIN_DIST) and \
-                                (abs(yCen - tmpY) < MIN_DIST) and \
+                            if ((abs(xCen - tmpX) < MIN_DIST) and
+                                (abs(yCen - tmpY) < MIN_DIST) and
                                 (abs(radius - tmpRad) < MIN_DIST)):
                                 found = True
                                 arcs.pop(i)
@@ -4165,9 +4192,9 @@ class Dxf():
                     continue
             dxfType = e.dxftype()
             if dxfType == 'LINE':
-                p0 = self.fix((e.get_dxf_attrib("start")[0], \
+                p0 = self.fix((e.get_dxf_attrib("start")[0],
                                e.get_dxf_attrib("start")[1]))
-                p1 = self.fix((e.get_dxf_attrib("end")[0], \
+                p1 = self.fix((e.get_dxf_attrib("end")[0],
                                e.get_dxf_attrib("end")[1]))
                 l0 = Line(p0, p1, linNum, e)
             elif dxfType == 'ARC':
@@ -4177,7 +4204,7 @@ class Dxf():
                 radius = e.get_dxf_attrib("radius")
                 startAngle = e.get_dxf_attrib("start_angle")
                 endAngle = e.get_dxf_attrib("end_angle")
-                l0 = Arc(center, radius, startAngle, endAngle, \
+                l0 = Arc(center, radius, startAngle, endAngle,
                          linNum, e)
             elif dxfType == 'CIRCLE':
                 xCen = e.get_dxf_attrib("center")[0]
@@ -4219,9 +4246,9 @@ class Dxf():
             if layer != e.get_dxf_attrib("layer"):
                 continue
             if dxfType == 'LINE':
-                p0 = self.fix((e.get_dxf_attrib("start")[0], \
+                p0 = self.fix((e.get_dxf_attrib("start")[0],
                                e.get_dxf_attrib("start")[1]))
-                p1 = self.fix((e.get_dxf_attrib("end")[0], \
+                p1 = self.fix((e.get_dxf_attrib("end")[0],
                                e.get_dxf_attrib("end")[1]))
                 l0 = Line(p0, p1, linNum, e)
             elif dxfType == 'ARC':
@@ -4235,7 +4262,7 @@ class Dxf():
                    (abs(endAngle - 360) < MIN_DIST) and \
                    not circle:
                     continue
-                l0 = Arc(center, radius, startAngle, endAngle, \
+                l0 = Arc(center, radius, startAngle, endAngle,
                          linNum, e)
             elif dxfType == 'CIRCLE':
                 if circle:
@@ -4320,11 +4347,11 @@ class Dxf():
                 dprt("p0  (%7.3f %7.3f) p1  (%7.3f %7.3f)" % \
                      (x0, y0, x1, y1))
                 if abs(y0 - y1) < MIN_DIST: # horizontal
-                    if ((abs(y0 - yMin) < MIN_DIST) or \
+                    if ((abs(y0 - yMin) < MIN_DIST) or
                         (abs(y0 - yMax) < MIN_DIST)): # top or bottom
                         remove = True
                 elif abs(x0 - x1) < MIN_DIST: # vertical
-                    if ((abs(x0 - xMin) < MIN_DIST) or \
+                    if ((abs(x0 - xMin) < MIN_DIST) or
                         (abs(x0 - xMax) < MIN_DIST)): # right or left
                         remove = True
                 else:           # oblique
@@ -4356,9 +4383,9 @@ class Dxf():
 
             if tmp == "visible":
                 if dxfType == 'LINE':
-                    p0 = self.fix((e.get_dxf_attrib("start")[0], \
+                    p0 = self.fix((e.get_dxf_attrib("start")[0],
                                    e.get_dxf_attrib("start")[1]))
-                    p1 = self.fix((e.get_dxf_attrib("end")[0], \
+                    p1 = self.fix((e.get_dxf_attrib("end")[0],
                                    e.get_dxf_attrib("end")[1]))
 
                     draw.lineDxf(p0, p1, layer)
@@ -4424,9 +4451,9 @@ class Dxf():
 
             skip = Skip.NONE
             if dxfType == 'LINE':
-                p0 = self.fix((e.get_dxf_attrib("start")[0], \
+                p0 = self.fix((e.get_dxf_attrib("start")[0],
                                e.get_dxf_attrib("start")[1]))
-                p1 = self.fix((e.get_dxf_attrib("end")[0], \
+                p1 = self.fix((e.get_dxf_attrib("end")[0],
                                e.get_dxf_attrib("end")[1]))
 
                 (x0, y0) = p0
@@ -4488,7 +4515,7 @@ class Dxf():
                 startAngle = e.get_dxf_attrib("start_angle")
                 endAngle = e.get_dxf_attrib("end_angle")
 
-                l0 = Arc(center, radius, startAngle, endAngle, \
+                l0 = Arc(center, radius, startAngle, endAngle,
                          linNum, e)
 
                 (x0, y0) = l0.p0
@@ -4537,7 +4564,7 @@ class Dxf():
                     l0 = Arc(p, radius, 0.0, 360.0, linNum, e)
                 else:
                     continue
-                
+
             elif dxfType == 'LWPOLYLINE':
                 prev = None
                 vertices = list(e.vertices())
@@ -4848,24 +4875,24 @@ class Dxf():
 
         return(segments)
 
-    def getLines(self, layer, uniCode=False):
-        line = []
-        lineNum = 0
-        lineType = 'LINE'
-        if uniCode:
-            layer = layer.decode('utf-8')
-            lineType = lineType.decode('utf-8')
-        for e in self.modelSpace:
-            dxfType = e.dxftype()
-            if dxfType == lineType and e.get_dxf_attrib("layer") == layer:
-                p0 = self.fix((e.get_dxf_attrib("start")[0], \
-                               e.get_dxf_attrib("start")[1]))
-                p1 = self.fix((e.get_dxf_attrib("end")[0], \
-                               e.get_dxf_attrib("end")[1]))
-                l0 = Line(p0, p1, lineNum, e)
-                lineNum += 1
-                line.append(l0)
-        return line
+    # def getLines(self, layer, uniCode=False):
+    #     line = []
+    #     lineNum = 0
+    #     lineType = 'LINE'
+    #     if uniCode:
+    #         layer = layer.decode('utf-8')
+    #         lineType = lineType.decode('utf-8')
+    #     for e in self.modelSpace:
+    #         dxfType = e.dxftype()
+    #         if dxfType == lineType and e.get_dxf_attrib("layer") == layer:
+    #             p0 = self.fix((e.get_dxf_attrib("start")[0],
+    #                            e.get_dxf_attrib("start")[1]))
+    #             p1 = self.fix((e.get_dxf_attrib("end")[0],
+    #                            e.get_dxf_attrib("end")[1]))
+    #             l0 = Line(p0, p1, lineNum, e)
+    #             lineNum += 1
+    #             line.append(l0)
+    #     return line
 
     # def printSeg(self, l):
     #     dprt("%2d p0 %7.4f, %7.4f - p1 %7.4f, %7.4f %s" % \
