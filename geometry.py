@@ -196,20 +196,24 @@ BOTH   = 3
 
 oString = ["" for _ in range(CCW + 1)]
 oString[LINEAR] = "LIN"
-oString[CW]     = "CW"
+oString[CW]     = "CW "
 oString[CCW]    = "CCW"
 
-def orientation(p1, p2, p3):
-    val = ((p2[1] - p1[1]) * (p3[0] - p2[0]) -
-           (p3[1] - p2[1]) * (p2[0] - p1[0]))
+def orientation(p1, p2, p3, prt=False):
+    val = ((p2.y - p1.y) * (p3.x - p2.x) -
+           (p3.y - p2.y) * (p2.x - p1.x))
     # dprt("val %9.6f p0 %6.3f, %6.3f p1 %6.3f, %6.3f p2 %6.3f, %6.3f" %
     #       (val, p1[0], p2[1], p2[0], p2[1], p3[0], p3[1]))
     if abs(val) < MIN_ORIENTATION:
-        return LINEAR
+        o = LINEAR
     elif val > 0:
-        return CW
+        o =  CW
     else:
-        return CCW
+        o = CCW
+    if prt:
+        dprt("(%5.1f %5.1f) (%5.1f %5.1f) (%5.1f %5.1f) %3s" % \
+             (p1.x, p1.y, p2.x, p2.y, p3.x, p3.y, oStr(o)))
+    return o
 
 def oStr(o):
     return oString[o]
@@ -845,13 +849,13 @@ class Line():
 
     def prt(self, out=None, eol="\n", prefix=None):
         string = prefix if prefix is not None else ""
-        string += "%3d s%8.3f %8.3f e%8.3f %8.3f l %8.3f line %8.3f" % \
-            (self.index, self.p0.x, self.p0.y,
-             self.p1.x, self.p1.y, self.length,
-             xyDist(self.p0, self.p1))
-        string += " dx %8.3f dy %8.3f" % \
+        string += "%4d %-10s s%8.3f %8.3f e%8.3f %8.3f l %8.3f line " % \
+            (self.index, self.e, self.p0.x, self.p0.y,
+             self.p1.x, self.p1.y, self.length
+             )
+        string += "x %8.3f y %8.3f" % \
             (self.p1.x - self.p0.x, self.p1.y - self.p0.y)
-        if self.text != None:
+        if self.text is not None:
             string += " " + self.text
         if out is None:
             dprt(string, end=eol)
@@ -862,7 +866,7 @@ class Line():
 # dxf arcs are always counter clockwise.
 
 class Arc():
-    def __init__(self, c, r, a0, a1, i=-1, e=None, direction=CCW):
+    def __init__(self, c, r, a0, a1, i=-1, e=None, direction=CCW, swap=True):
         self.c = newPoint(c)
         (cX, cY) = c
         if isinstance(a0, (int, float)) and isinstance(a1, (int, float)):
@@ -872,6 +876,7 @@ class Arc():
                             cY + r * sin(a0R))
             self.p1 = Point(cX + r * cos(a1R),
                             cY + r * sin(a1R))
+            swap = False
         else:
             self.p0 = Point(a0[0], a0[1])
             self.p1 = Point(a1[0], a1[1])
@@ -882,11 +887,12 @@ class Arc():
             if a1 < 0.0:
                 a1 += 360
 
-        if direction == CW:
-            (self.p0, self.p1) = (self.p1, self.p0)
-            self.swapped = True
-        else:
-            self.swapped = False
+        self.dir = direction
+        self.swapped = False
+        if swap and direction == CW:
+             (self.p0, self.p1) = (self.p1, self.p0)
+             self.swapped = True
+
         self.lType = ARC
         self.lStr = 'arc'
         self.index = i
@@ -1371,12 +1377,12 @@ class Arc():
 
     def prt(self, out=None, eol="\n", prefix=None):
         string = prefix if prefix is not None else ""
-        string += "%3d s%8.3f %8.3f e%8.3f %8.3f l %8.3f arc%s" \
-            " c%8.3f %8.3f r %5.3f %4.0f %4.0f" % \
-            (self.index, self.p0.x, self.p0.y,
+        string += "%4d %-10s s%8.3f %8.3f e%8.3f %8.3f l %8.3f arc%s" \
+            " c %8.3f   %8.3f r %5.3f %4.0f %4.0f %3s" % \
+            (self.index, self.e, self.p0.x, self.p0.y,
              self.p1.x, self.p1.y, self.length,
              (' ', 's')[self.swapped], self.c.x, self.c.y,
-             self.r, self.a0, self.a1)
+             self.r, self.a0, self.a1, oString[self.dir])
         if out is None:
             dprt(string, end=eol)
         else:
@@ -1952,7 +1958,76 @@ def splitArcs(seg, splitAngle=90, dbg=False) -> list[Arc]:
         for l in newSeg:
             l.prt()
         dprt()
-    return(newSeg)
+    return newSeg
+
+def splitArcsNew(seg, splitAngle=90, dbg=False):
+    if dbg:
+        dprt("splitArcs in")
+    newSeg = []
+    eps = 1e-6
+
+    for l in seg:
+        if l.lType == ARC:
+            if dbg:
+                l.prt()
+
+            a0 = degrees(calcAngle(l.c, l.p0)) % 360.0
+            aTmp = round(a0 / splitAngle) * splitAngle
+            if abs(a0 - aTmp) < MIN_DIST:
+                a0 = aTmp % 360.0
+
+            a1 = degrees(calcAngle(l.c, l.p1)) % 360.0
+            aTmp = round(a1 / splitAngle) * splitAngle
+            if abs(a1 - aTmp) < MIN_DIST:
+                a1 = aTmp % 360.0
+
+            is_cw = (l.dir == CW)
+
+            if not is_cw:  # math CCW: angle increases a0 -> a1
+                if a1 <= a0 + eps:
+                    a1 += 360.0
+                prev = a = a0
+                while True:
+                    rem = a % splitAngle
+                    if rem > 0.001 and (splitAngle - rem) > 0.001:
+                        a = ceil(a / splitAngle) * splitAngle
+                    else:
+                        a = round(a / splitAngle) * splitAngle + splitAngle
+                    if a >= a1 - eps:
+                        break
+                    newSeg.append(Arc(l.c, l.r, fix(prev), fix(a), l.index))
+                    prev = a
+                newSeg.append(Arc(l.c, l.r, fix(prev), fix(a1), l.index))
+
+            else:  # math CW: angle decreases a0 -> a1
+                if a0 <= a1 + eps:
+                    a0 += 360.0
+                prev = a = a0
+                while True:
+                    rem = a % splitAngle
+                    if rem > 0.001 and (splitAngle - rem) > 0.001:
+                        a = floor(a / splitAngle) * splitAngle
+                    else:
+                        a = round(a / splitAngle) * splitAngle - splitAngle
+                    if a <= a1 + eps:
+                        break
+                    l1 = Arc(l.c, l.r, fix(a), fix(prev), l.index)
+                    l1.swap()
+                    newSeg.append(l1)
+                    prev = a
+                l1 = Arc(l.c, l.r, fix(a1), fix(prev), l.index)
+                l1.swap()
+                newSeg.append(l1)
+
+        elif l.lType == LINE:
+            newSeg.append(copy(l))
+
+    if dbg:
+        dprt("\nsplitArcs out")
+        for l in newSeg:
+            l.prt()
+        dprt()
+    return newSeg
 
 def combineArcs(seg):
     newSeg = []

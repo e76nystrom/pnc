@@ -4,14 +4,14 @@ from wx.lib.splitter import MultiSplitterWindow
 import cairo
 import wx.lib.wxcairo as wxcairo
 from math import radians, pi
-from geometry import (ARC, LINE, Line, MAX_VALUE, MIN_VALUE, xyDist)
+from geometry import (ARC, CCW, LINE, Line, MAX_VALUE, MIN_VALUE, xyDist)
 from orientation import (O_CENTER, O_LOWER_LEFT, O_LOWER_RIGHT, O_MAX, O_POINT,
                          O_UPPER_LEFT, O_UPPER_RIGHT)
 from orientation import (REF_OVERALL, REF_MATERIAL, REF_FIXTURE)
 from geometry import Point as Pt
 
 from pathlib import Path
-from AlibrePanel import AlibreBridgePanel
+from AlibrePanel import AlibreBridgePanel, GET_FIXTURE, GET_PART, PING_BRIDGE
 
 dll_path = Path(r"C:\Development\Python\Pnc\Alibre\x64\ReleaseDLL\Alibre.dll")
 
@@ -393,6 +393,7 @@ class OpenDialog(wx.Dialog):
 
 class MainFrame(wx.Frame):
     def __init__(self, parent, cfg, title):
+        self.mainSizer = None
         self.cfg = cfg
         self.dirName = None
         super(MainFrame, self).__init__(parent, title = title,
@@ -428,11 +429,6 @@ class MainFrame(wx.Frame):
         leftPanel.SetSizer(leftSizer)
         
         # left top
-        frame_sizer = wx.BoxSizer(wx.VERTICAL)
-        frame_sizer.Add(self.alibre_panel, 1, wx.EXPAND)
-        self.SetSizer(frame_sizer)
-        self.Layout()
-
         panelSize = wx.Size(200, 200)
         
         self.leftPanel1 = leftPanel1 = wx.Panel(leftPanel, wx.ID_ANY,
@@ -634,11 +630,24 @@ class MainFrame1(wx.Frame):
     def onOpen(self, e):
         onOpen(self, e)
 
-    def handleAlibreData(self, data: dict, seg: list):
+    def handleAlibreData(self, idx:int, data: dict, seg: list):
         part_name = data.get("part", "Unknown")
-        print(f"Received CAD data for: {part_name}")
-        self.bitmapPanel.setupAlibre(seg)
-        print('done setupAlibre')
+        if idx == GET_FIXTURE:
+            print(f"Received fixture data for: {part_name}")
+            pass
+        elif idx == GET_PART:
+            print(f"Received part data for: {part_name}")
+            lst = []
+            for s0 in seg:
+                for l in s0:
+                    lst.append(l)
+            self.bitmapPanel.setupAlibre(lst)
+            print('done setupAlibre')
+            pass
+        elif idx == PING_BRIDGE:
+            pass
+        else:
+            print("handleAlibreData unrecognized response %d", idx)
 
 # class PlotFrame(wx.Frame):
 #     def __init__(self, mainFrame, title, parent=None):
@@ -887,14 +896,14 @@ class BitmapPanel(wx.Panel):
                                     self.endPoint = l.p1
                                     n = 1
                                 self.lastEndPoint = n
-                                print("endPoint n %d %7.3f %7.3f" % \
-                                      (n, self.endPoint.x, self.endPoint.y))
+                                print("endPoint n %d %7.3f %7.3f %s" % \
+                                      (n, self.endPoint.x, self.endPoint.y, l.e))
                             self.render()
                             break
             else:
                 l = self.selected
                 dist = l.pointDistance(p)
-                if (dist is None) or (abs(dist) > .1):
+                if (dist is None) or (abs(dist) > .3):
                     self.selected = None
                     self.endPoint = None
                     self.lastEndPoint = 2
@@ -923,9 +932,11 @@ class BitmapPanel(wx.Panel):
                         (self.endPoint.x, self.endPoint.y)
                 l = self.selected
                 if l.lType == LINE:
-                    status += " len %7.3f" % (l.length)
+                    status += " len %7.3f" % l.length
+                    status = "%10s" % l.e + status
                 elif l.lType == ARC:
                     status += " c (%7.3f %7.3f) r %7.3f" % (l.c.x, l.c.y, l.r)
+                    status = "%10s" % l.e + status
             self.mainFrame.statusText.SetValue(status)
 
     def render(self):
@@ -957,8 +968,12 @@ class BitmapPanel(wx.Panel):
                 # ctx.move_to(x, y)
                 (xc, yc) = self.calcPos(l.c)
                 ctx.new_sub_path()
-                ctx.arc(xc, yc, l.r * self.scale,
-                        radians(360 - l.a1), radians(360 - l.a0))
+                if l.dir == CCW:
+                    ctx.arc(xc, yc, l.r * self.scale,
+                            radians(360 - l.a1), radians(360 - l.a0))
+                else:
+                    ctx.arc(xc, yc, l.r * self.scale,
+                            radians(-l.a0), radians(-l.a1))
 
         ctx.set_line_width(1)
         ctx.stroke()

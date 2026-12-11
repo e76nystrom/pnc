@@ -22,6 +22,8 @@ from os import getcwd
 from operator import itemgetter
 from enum import Enum
 
+sys.stdout.fileno()
+
 # from sys import stdout
 
 # from dxfwrite import CENTER

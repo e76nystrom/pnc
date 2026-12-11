@@ -6,6 +6,10 @@ from AlibreJson import jsonToInternal
 from geometry import Arc, Line
 from types import SimpleNamespace
 
+GET_FIXTURE = 0
+GET_PART    = 1
+PING_BRIDGE = 2
+
 def parseAlibreJson(json_str: str):
     """Converts a JSON string from AlibreBridge into dot-accessible Python objects."""
     return json.loads(json_str, object_hook=lambda d: SimpleNamespace(**d))
@@ -37,8 +41,8 @@ class AlibreBridgeClient:
         try:
             text = ctypes.cast(raw_ptr, ctypes.c_char_p).value.decode("utf-8")
             jsonDict = json.loads(text)
-            l = jsonToInternal(text)
-            result = json.loads(text)
+            l = jsonToInternal(jsonDict)
+            # result = json.loads(text)
             return jsonDict, l
         finally:
             self._lib.FreeAlibreString(raw_ptr)
@@ -55,8 +59,9 @@ class AlibreBridgePanel(wx.Panel):
 
         # Map display labels -> command payloads
         self.actions = [
-            ("Get Drawing Selection (Extract 3D Data)", {"command": "extract_selection"}),
-            ("Ping Alibre Bridge", {"command": "ping"}),
+            ("Get Fixture", {"command": "extract_selection"}),
+            ("Get Part",    {"command": "extract_selection"}),
+            ("Ping Bridge", {"command": "ping"}),
         ]
 
         self._build_ui()
@@ -104,7 +109,8 @@ class AlibreBridgePanel(wx.Panel):
         action_name, cmd_payload = self.actions[idx]
         self.log_box.AppendText(f"--- Running: {action_name} ---\n")
 
-        try:
+        # try:
+        if True:
             retVal = self.client.run_command(cmd_payload)
             if retVal is None:
                 self.log_box.AppendText("no result\n")
@@ -121,8 +127,8 @@ class AlibreBridgePanel(wx.Panel):
 
             # Forward valid geometry to your CAM program if a callback was provided
             if status == "ok" and callable(self.on_data_loaded):
-                self.on_data_loaded(result, seg)
+                self.on_data_loaded(idx, result, seg)
 
-        except Exception as exc:
-            print("_on_run_action ", exc)
-            self.log_box.AppendText(f"Error: {exc}\n\n")
+        # except Exception as exc:
+        #     print("_on_run_action ", exc)
+        #     self.log_box.AppendText(f"Error: {exc}\n\n")
