@@ -1,5 +1,5 @@
 ################################################################################
-from collections import namedtuple
+from typing import NamedTuple
 from copy import copy
 from math import (acos, asin, atan2, ceil, cos, degrees, floor, hypot, pi,
                   radians, sin, sqrt)
@@ -32,7 +32,10 @@ lCount = 0
 #         self.x = x
 #         self.y = y
 
-Point = namedtuple('Point', ['x', 'y'])
+#Point = NamedTuple('Point', ['x', 'y'])
+class Point(NamedTuple):
+    x: float
+    y: float
 
 def newPoint(p, scale=None):
     if scale is None:
@@ -40,7 +43,10 @@ def newPoint(p, scale=None):
     else:
         return Point(int(round(p[0] * scale)), int(round(p[1] * scale)))
 
-Polar = namedtuple('Polar', ['r', 'theta'])
+#Polar = namedtuple('Polar', ['r', 'theta'])
+class Polar(NamedTuple):
+    r: float
+    theta: float
 
 def polar(p0, p1):
     dx = p1.x - p0.x
@@ -387,7 +393,7 @@ class Line():
             xt = sqrt((d * d) / (1 + m * m))
             yt = m * xt
         minus = False
-        dir0 = orientation(self.p0, (xM, yM), (xM + xt, yM + yt))
+        dir0 = orientation(self.p0, Point(xM, yM), Point(xM + xt, yM + yt))
         if dist > 0:        # if clockwise
             minus = dir0 != CCW
         else:               # if counter clockwise
@@ -395,7 +401,7 @@ class Line():
         if minus:
             xt = -xt
             yt = -yt
-        dir1 = orientation(self.p0, (xM, yM), (xM + xt, yM + yt))
+        dir1 = orientation(self.p0, Point(xM, yM), Point(xM + xt, yM + yt))
         dprt("parallel direction %s %s" % (oStr(dir0), oStr(dir1)))
         return(Line((x0 + xt, y0 + yt), (x1 + xt, y1 + yt), self.index))
 
@@ -419,7 +425,7 @@ class Line():
             pa = Point(xM + xt, yM + yt)
             pb = Point(xM - xt, yM - yt)
             pM = pa
-            direction = orientation(self.p0, (xM, yM), pM)
+            direction = orientation(self.p0, Point(xM, yM), pM)
             if dist > 0:        # dist > 0 is clockwise
                 if direction != CCW:
                     pM = pb
@@ -431,7 +437,7 @@ class Line():
                 draw.drawCircle(self.p0, layer=l)
                 draw.drawCircle((xM, yM), 0.020, layer=l)
                 draw.drawCircle(pM, 0.030, layer=l, txt=('+', '-')[dist < 0.0])
-            direction = orientation(self.p0, (xM, yM), pM)
+            direction = orientation(self.p0, Point(xM, yM), pM)
             if dbg:
                 dprt("midPoint direction %s" % (oStr(direction)))
         else:
@@ -513,7 +519,7 @@ class Line():
             yt = m * xt
         minus = False
         (xp, yp) = p
-        direction = orientation(self.p0, (xp, yp), (xp + xt, yp + yt))
+        direction = orientation(self.p0, Point(xp, yp), Point(xp + xt, yp + yt))
         if dist > 0:        # if clockwise
             minus = direction != CCW
         else:               # if counter clockwise
@@ -521,7 +527,7 @@ class Line():
         if minus:
             xt = -xt
             yt = -yt
-        return((xp + xt, yp + yt))
+        return Point(xp + xt, yp + yt)
 
     def pointDistance(self, p):
         (x, y) = p
@@ -967,6 +973,7 @@ class Arc():
             self.length = self.r * radians(self.arcLen)
         else:
             self.length = pi * 2.0 * self.r
+        return self.length
 
     def swap(self):
         (self.p0, self.p1) = (self.p1, self.p0)
@@ -1037,7 +1044,7 @@ class Arc():
     def midPoint(self, dist=0.0, dbg=False):
         a = radians((self.a1 + self.a0) / 2)
         if dist == 0.0:
-            return(self.c.x + self.r * cos(a), self.c.y + self.r * sin(a))
+            return Point(self.c.x + self.r * cos(a), self.c.y + self.r * sin(a))
         else:
             d = self.fixDist(dist)
             if dbg:
@@ -1065,7 +1072,7 @@ class Arc():
         a = radians(self.a0) + arcLen
         x = r * cos(a) + self.c.x
         y = r * sin(a) + self.c.y
-        return((x, y))
+        return Point(x, y)
 
     def split(self, dist):
         r = self.r
@@ -1080,7 +1087,7 @@ class Arc():
         a1 = Arc(self.c, self.r, a, self.a1, self.index)
         if self.swapped:
             (a0, a1) = (a1.swap(), a0.swap())
-        return((a0, a1))
+        return a0, a1
 
     def splitPoint(self, p):
         l = copy(self)
@@ -1109,10 +1116,10 @@ class Arc():
     def horizontalTrim(self, yVal, yPlus):
         if yPlus:
             if self.p0.y >= yVal and self.p1.y >= yVal:
-                return(None)
+                return None
         else:
             if self.p0.y <= yVal and self.p1.y <= yVal:
-                return(None)
+                return None
         (cX, cY) = self.c
         r = self.r
         y = yVal - cY
@@ -1780,11 +1787,11 @@ def tangent(p, arc, direction):
     yP = r * sin(aP) + cY
     xM = r * cos(aM) + cX       # minus point
     yM = r * sin(aM) + cY
-    oP = orientation(p, (xP, yP), arc.c)
-    oM = orientation(p, (xM, yM), arc.c)
+    oP = orientation(p, Point(xP, yP), arc.c)
+    oM = orientation(p, Point(xM, yM), arc.c)
     dprt("tP (%7.4f, %7.4f) oP %s tM (%7.4f, %7.4f) oM %s" % \
          (xP, yP, oStr(oP), xM, yM, oStr(oM)))
-    return((xP, yP) if oP == direction else (xM, yM))
+    return (xP, yP) if oP == direction else (xM, yM)
 
 def inside(p, seg, dbg=False):
     (x, y) = p
