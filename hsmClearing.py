@@ -12,7 +12,8 @@ from shapely.geometry import (
 )
 from shapely.geometry.base import BaseGeometry
 
-from shapely.ops import linemerge, nearest_points, orient, polylabel
+from shapely.ops import linemerge, nearest_points, orient
+from shapely.algorithms.polylabel import polylabel
 
 from geometry import Point
 
@@ -775,18 +776,19 @@ def plot_hsm_pocket2(
         raw_holes: Optional[List[List[Point]]] = None,
         cut_mode: str = "climb",
         show_legend: bool = False,
-        fig: Optional[plt.Figure] = None,  # <-- 1. Accept NiceGUI's figure
+        fig: plt.Figure | None = None,  # <-- 1. Accept NiceGUI's figure
 ):
     # fig, ax = plt.subplots(figsize=(9, 9))
 
     # Use NiceGUI's embedded figure if provided, else create standalone
     if fig is not None:
-        fig.clear()
-        fig.patch.set_facecolor("#18181b")
-        ax = fig.add_subplot(111)
+        xFig = fig
+        xFig.clear()
+        xFig.patch.set_facecolor("#18181b")
+        ax = xFig.add_subplot(111)
         ax.set_facecolor("#18181b")
     else:
-        fig, ax = plt.subplots(figsize=(9, 9))
+        xFig, ax = plt.subplots(figsize=(9, 9))
 
     # --- ALL YOUR EXISTING PLOT CODE (ax.plot, ax.fill, ax.set_title, etc.) ---
     # [Unchanged plot logic...]
@@ -871,7 +873,6 @@ def plot_hsm_pocket2(
     ax.set_title(f"Adaptive-Style Pocket & Slot Clearing ({cut_mode.upper()} Mode)")
     if fig is None:
         plt.show()
-
 
 @dataclass
 class FittedMotion:
