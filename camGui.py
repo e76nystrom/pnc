@@ -3,58 +3,66 @@ cam_gui.py - Multi-Face CAM Recipe Builder with Centralized Toolbar & Confirmati
 Run directly in PyCharm: python cam_gui.py
 Configured for Port: 8084
 """
-
-from dataclasses import dataclass, field
-import math
-from json import JSONDecodeError
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union # , reveal_type
+import copy, json, math #, os
 
 import matplotlib.patches as patches
 import matplotlib.pyplot as plt
-from nicegui import events, ui
 import plotly.graph_objects as go  # type: ignore[import-untyped]
+import tkinter as tk
 
-import json
+from AlibreJson import (GET_FIXTURE, GET_PART, PING_BRIDGE,
+                        callAlibreDLL, camTest, jsonToInternal, setup,
+                        jsonPretty, format_points_only)
+from dataclasses import dataclass, field
 from geometry import Arc, Line # , Point
-from AlibreJson import GET_FIXTURE, GET_PART, PING_BRIDGE
-from AlibreJson import callAlibreDLL, camTest, jsonToInternal, setup
+from json import JSONDecodeError
+from nicegui import events, run, ui
+from pathlib import Path
+from tkinter import filedialog
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+
+from points import addPoints
+
+
+# from typing import reveal_type
 
 # ==============================================================================
 # TABLE-DRIVEN CONSTANTS (CHEAT SHEET & TYPO PREVENTION)
 # ==============================================================================
 
 class OpType:
-    POCKET = "POCKET"
+    POCKET      = "POCKET"
     CORNER_PEEL = "CORNER_PEEL"
     FINISH_WALL = "FINISH_WALL"
 
 class FieldType:
     NUMBER = "number"
     SELECT = "select"
-    TEXT = "text"
+    TEXT   = "text"
 
 class CardColor:
-    POCKET = "text-emerald-400"
+    POCKET      = "text-emerald-400"
     CORNER_PEEL = "text-amber-400"
     FINISH_WALL = "text-green-400"
-    FIXTURE = "text-red-400"
+    FIXTURE     = "text-red-400"
 
 class InputWidth:
     COMPACT = "w-16"
-    NORMAL = "w-20"
-    WIDE = "w-32"
+    NORMAL  = "w-20"
+    WIDE    = "w-32"
 
 class CutMode:
-    CLIMB = "climb"
+    CLIMB  = "climb"
     ZIGZAG = "zigzag"
 
 class RefOrigin:
-    UPPER_LEFT = "Upper Left"
+    NONE        = "None"
+    UPPER_LEFT  = "Upper Left"
     UPPER_RIGHT = "Upper Right"
-    LOWER_LEFT = "Lower Left"
+    LOWER_LEFT  = "Lower Left"
     LOWER_RIGHT = "Lower Right"
-    CENTER = "Center"
-    CUSTOM = "Custom"
+    CENTER      = "Center"
+    CUSTOM      = "Custom"
 
 # New Alibre Action Constants
 GET_CLAMPS = "Get Clamps"
@@ -72,7 +80,8 @@ class FieldDef:
     default: Any           # Default fallback
     width: str = InputWidth.COMPACT
     options: Optional[List[str]] = None  # Populated if field_type == FieldType.SELECT
-
+    show_stepper: bool = False
+    
 @dataclass
 class ActionDef:
     action_id: str         # e.g. 'gen_gcode', 'use_picked_edge'
@@ -91,24 +100,24 @@ class OpTemplate:
 
 # Reusable standard advanced field sets (can be shared or customized per op)
 STANDARD_ROUGH_ADVANCED: List[FieldDef] = [
-    FieldDef("spindle_rpm",    label="Spindle RPM",     field_type=FieldType.NUMBER, default=12000, width=InputWidth.NORMAL),
-    FieldDef("feed_rough",     label="Rough Feed",      field_type=FieldType.NUMBER, default=1200.0, width=InputWidth.NORMAL),
-    FieldDef("feed_finish",    label="Finish Feed",     field_type=FieldType.NUMBER, default=800.0, width=InputWidth.NORMAL),
-    FieldDef("feed_plunge",    label="Plunge Feed",     field_type=FieldType.NUMBER, default=300.0, width=InputWidth.NORMAL),
-    FieldDef("z_stepdown",     label="Z Stepdown",      field_type=FieldType.NUMBER, default=3.0, width=InputWidth.NORMAL),
-    FieldDef("ramp_angle_deg", label="Helical Ramp (°)", field_type=FieldType.NUMBER, default=3.0, width=InputWidth.NORMAL),
-    FieldDef("z_safe",         label="Safe Z",          field_type=FieldType.NUMBER, default=5.0, width=InputWidth.NORMAL),
+    FieldDef("spindle_rpm",    label="Spindle RPM",      field_type=FieldType.NUMBER, default=12000,  width=InputWidth.NORMAL, show_stepper=False),
+    FieldDef("feed_rough",     label="Rough Feed",       field_type=FieldType.NUMBER, default=1200.0, width=InputWidth.NORMAL),
+    FieldDef("feed_finish",    label="Finish Feed",      field_type=FieldType.NUMBER, default=800.0,  width=InputWidth.NORMAL),
+    FieldDef("feed_plunge",    label="Plunge Feed",      field_type=FieldType.NUMBER, default=300.0,  width=InputWidth.NORMAL),
+    FieldDef("z_stepdown",     label="Z Stepdown",       field_type=FieldType.NUMBER, default=3.0,    width=InputWidth.NORMAL),
+    FieldDef("ramp_angle_deg", label="Helical Ramp (°)", field_type=FieldType.NUMBER, default=3.0,    width=InputWidth.NORMAL),
+    FieldDef("z_safe",         label="Safe Z",           field_type=FieldType.NUMBER, default=5.0,    width=InputWidth.NORMAL),
 ]
 
 POCKET_TEMPLATE = OpTemplate(
     op_type=OpType.POCKET,
-    title="HSM Pocket",
+    title="HSM Pocketx",
     color=CardColor.POCKET,
     fields=[
-        FieldDef("tool_radius", label="Tool R", field_type=FieldType.NUMBER, default=3.0, width=InputWidth.COMPACT),
-        FieldDef("stepover", label="Stepover", field_type=FieldType.NUMBER, default=1.5, width=InputWidth.COMPACT),
-        FieldDef("stock_allowance", label="Wall Stock", field_type=FieldType.NUMBER, default=0.2, width=InputWidth.COMPACT),
-        FieldDef("cut_mode", label="Mode", field_type=FieldType.SELECT, default=CutMode.CLIMB, width=InputWidth.NORMAL,
+        FieldDef("tool_radius",     label="Tool R",     field_type=FieldType.NUMBER, default=3.0,           width=InputWidth.COMPACT),
+        FieldDef("stepover",        label="Step",       field_type=FieldType.NUMBER, default=1.5,           width=InputWidth.COMPACT),
+        FieldDef("stock_allowance", label="F Allow",    field_type=FieldType.NUMBER, default=0.2,           width=InputWidth.COMPACT),
+        FieldDef("cut_mode",        label="Mode",       field_type=FieldType.SELECT, default=CutMode.CLIMB, width=InputWidth.WIDE,
                  options=[CutMode.CLIMB, CutMode.ZIGZAG]),
     ],
     advanced_fields=STANDARD_ROUGH_ADVANCED,
@@ -133,21 +142,6 @@ class AdvancedMachiningParams:
     z_safe: float = 5.0
     micro_lift_z: float = 0.25
 
-
-# @dataclass
-# class FixtureChild:
-#     """Child 1: Cascades keep-out fixture / clamp polygons to all future children."""
-#     polygons: List[List[Tuple[float, float]]] = field(default_factory=list)
-#     keepout_margin: float = 1.0
-#     is_expanded: bool = True
-#
-#     def to_command_string(self) -> str:
-#         return f"  FIXTURE margin={self.keepout_margin:.2f} count={len(self.polygons)}"
-#
-#     def summary_text(self) -> str:
-#         return f"{len(self.polygons)} Clamp(s), Margin={self.keepout_margin:.1f}mm"
-
-
 @dataclass
 class FixtureChild:
     """Child 1: Tracks keep-out fixtures and clamps separately."""
@@ -155,6 +149,18 @@ class FixtureChild:
     clamps: List[List[Tuple[float, float]]] = field(default_factory=list)
     keepout_margin: float = 1.0
     is_expanded: bool = True
+
+    # Raw CAD data and geometric extents for the fixture face
+    raw_fixture_data: Optional[Dict[str, Any]] = None
+    min_x: float = 0.0
+    min_y: float = 0.0
+    max_x: float = 0.0
+    max_y: float = 0.0
+    z_top: float = 0.0
+
+    # Raw CAD data and max Z for clamps
+    raw_clamps_data: Optional[Dict[str, Any]] = None
+    clamp_z_max: float = 0.0
 
     @property
     def polygons(self) -> List[List[Tuple[float, float]]]:
@@ -260,11 +266,15 @@ class FaceSetupParent:
     outer_loop_count: int = 1
     island_loop_count: int = 2
     is_expanded: bool = True
-    ref_origin: str  = RefOrigin.LOWER_LEFT
+    ref_origin: str  = RefOrigin.NONE
     custom_ref_pt: tuple[float, float] = (0, 0)
+    # Reference origin tracking placeholders
+    origin_pt: Tuple[float, float] = (0.0, 0.0)      # Calculated zero point (X0, Y0)
+    origin_offset: Tuple[float, float] = (0.0, 0.0)  # Translation delta (-X0, -Y0)
 
     # Reserved slots for Alibre CAD integration
-    raw_cad_data: Union[Dict[str, Any], List[Dict[str, Any]], None] = None
+    raw_cad_data: Optional[Dict[str, Any]] = None # List[Dict[str, Any]],
+    rotated_cad_data: Optional[Dict[str, Any]] = None
     loopList: Union[list[dict[str, Any]], None] = None
     segments: List[Union[Line, Arc]] = field(default_factory=list)
     selected_edge_ref: Optional[str] = None
@@ -325,9 +335,9 @@ class AppState:
         return fallback
 
     def load_mock_cad_face(self) -> None:
-        edges: List[CadEdge] = []
-        edges.append(CadEdge(0, "LINE", [(0.0, 0.0), (100.0, 0.0)], "Bottom Edge", "Length=100.0mm"))
-        edges.append(CadEdge(1, "LINE", [(100.0, 0.0), (100.0, 40.0)], "Right Edge", "Length=40.0mm"))
+        edges: List[CadEdge] = [
+            CadEdge(0, "LINE", [(0.0, 0.0), (100.0, 0.0)], "Bottom Edge", "Length=100.0mm" ),
+            CadEdge(1, "LINE", [(100.0, 0.0), (100.0, 40.0)], "Right Edge", "Length=40.0mm")]
 
         arc_pts: List[Tuple[float, float]] = []
         for deg in range(0, 91, 5):
@@ -346,30 +356,142 @@ class AppState:
 
 state = AppState()
 
-# --- cam_gui.py: attach_cad_face_to_parent ---
+# --- cam_gui.py: right above attach_cad_face_to_parent ---
+
+def rotate_cad_payload(
+    cad_json: Union[Dict[str, Any], List[Dict[str, Any]]], 
+    deg: int
+) -> Dict[str, Any]:
+    """Returns a rotated deep-copy of CAD entities without mutating the original raw data."""
+    if isinstance(cad_json, list):
+        payload = {"entities": copy.deepcopy(cad_json)}
+    elif isinstance(cad_json, dict) and "entities" not in cad_json:
+        payload = {"entities": [copy.deepcopy(cad_json)]}
+    else:
+        payload = copy.deepcopy(cad_json)
+
+    if deg % 360 == 0:
+        return payload
+
+    rad = math.radians(deg)
+    cos_a, sin_a = math.cos(rad), math.sin(rad)
+
+    def rot_pt(pt: List[float]) -> List[float]:
+        if not pt or len(pt) < 2:
+            return pt
+        x, y = float(pt[0]), float(pt[1])
+        rx = round(x * cos_a - y * sin_a, 4)
+        ry = round(x * sin_a + y * cos_a, 4)
+        return [rx, ry] + list(pt[2:])
+
+    point_keys = ("p1", "p2", "p_mid", "center", "c", "center_pt")
+
+    for face in payload.get("entities", []):
+        if not isinstance(face, dict):
+            continue
+        for loop in face.get("loops", []):
+            for edge in loop.get("edges", []):
+                for k in point_keys:
+                    if k in edge and isinstance(edge[k], (list, tuple)):
+                        edge[k] = rot_pt(list(edge[k]))
+
+    return payload
+
+# --- camGui.py: update derive_parent_geometry() ---
+
+def derive_parent_geometry(parent: FaceSetupParent) -> None:
+    """Derives active setup segments, loops, and extents at rotation_deg with origin translation."""
+    if not parent.raw_cad_data:
+        return
+
+    # 1. Project rotated copy of pristine CAD data
+    rotated_payload = rotate_cad_payload(parent.raw_cad_data, parent.rotation_deg)
+
+    # 2. Calculate Reference Origin point and offset
+    parent.origin_pt = get_setup_reference_point(parent, rotated_payload)
+    parent.origin_offset = (-parent.origin_pt[0], -parent.origin_pt[1])
+
+    # 3. Translate all part geometry so reference point sits at (0, 0)
+    translated_payload = translate_cad_payload(
+        rotated_payload, parent.origin_offset[0], parent.origin_offset[1]
+    )
+    parent.rotated_cad_data = translated_payload
+
+    # 4. Rebuild internal Line and Arc segments & loopList
+    try:
+        grouped_segments, loopList = jsonToInternal(translated_payload)
+        parent.loopList = loopList
+        flat_segments: List[Union[Line, Arc]] = []
+        for loop in grouped_segments:
+            flat_segments.extend(loop)
+        parent.segments = flat_segments
+    except Exception as err:
+        print(f"Error deriving rotated/translated geometry: {err}")
+        parent.segments = []
+        parent.loopList = None
+
+    # 5. Recalculate bounding extents in machine space
+    if parent.segments:
+        all_x: List[float] = []
+        all_y: List[float] = []
+        for seg in parent.segments:
+            all_x.extend([seg.p0.x, seg.p1.x])
+            all_y.extend([seg.p0.y, seg.p1.y])
+
+        parent.min_x = round(min(all_x), 2)
+        parent.max_x = round(max(all_x), 2)
+        parent.min_y = round(min(all_y), 2)
+        parent.max_y = round(max(all_y), 2)
+
+    # 6. Tally loop counts
+    faces_list = translated_payload.get("entities", [])
+    outer_count = 0
+    island_count = 0
+    for face in faces_list:
+        if isinstance(face, dict) and face.get("type") == "FACE":
+            for lp in face.get("loops", []):
+                if lp.get("is_outer", False):
+                    outer_count += 1
+                else:
+                    island_count += 1
+
+    parent.outer_loop_count = outer_count
+    parent.island_loop_count = island_count
+
+    # 7. Re-derive rotated and translated fixture and clamp geometries
+    if parent.fixture_child.raw_fixture_data:
+        derive_fixture_geometry(parent)
+    if parent.fixture_child.raw_clamps_data:
+        derive_clamps_geometry(parent)
+
+    # --- cam_gui.py: attach_cad_face_to_parent ---
 def attach_cad_face_to_parent(
     parent: FaceSetupParent,
     cad_json: Union[Dict[str, Any], List[Dict[str, Any]]],
     part_name: Optional[str] = None,
 ) -> None:
     """Attaches single or multi-face Alibre CAD JSON to the active parent setup,
-
     flattens segments across all faces, and updates extents & loop counts.
     """
-    parent.raw_cad_data = cad_json
-    if part_name is not None:
-        parent.part_name = part_name
-
-    # Normalize input: guarantee a {"entities": [face1, face2, ...]} structure for jsonToInternal
+    # 1. Normalize to guaranteed Dict[str, Any] format
     if isinstance(cad_json, list):
-        entities_payload = {"entities": cad_json}
+        entities_payload: Dict[str, Any] = {"entities": cad_json}
     elif isinstance(cad_json, dict) and "entities" not in cad_json:
         entities_payload = {"entities": [cad_json]}
     else:
         entities_payload = cad_json
 
+    # 2. Assign strictly typed dictionary
+    parent.raw_cad_data = entities_payload
+    if part_name is not None:
+        parent.part_name = part_name
+
+    # 3. Derive segments and loopList for active setup
+    derive_parent_geometry(parent)
+
     # Convert all faces/loops to internal Line/Arc entities
     try:
+        # +++ JsonToInternal adds "points" containing a list of points to each edge
         grouped_segments, loopList = jsonToInternal(entities_payload)
         #reveal_type(grouped_segments)
         #reveal_type(loopList)
@@ -411,6 +533,252 @@ def attach_cad_face_to_parent(
     parent.outer_loop_count = outer_count
     parent.island_loop_count = island_count
 
+# --- camGui.py: right above derive_parent_geometry() ---
+
+def get_payload_bounds(payload: Dict[str, Any]) -> Optional[Tuple[float, float, float, float]]:
+    """Calculates (min_x, max_x, min_y, max_y) across all edge coordinates in a CAD payload."""
+    xs: List[float] = []
+    ys: List[float] = []
+    point_keys = ("p1", "p2", "p_mid", "center", "c", "center_pt")
+
+    for face in payload.get("entities", []):
+        if not isinstance(face, dict):
+            continue
+        for loop in face.get("loops", []):
+            for edge in loop.get("edges", []):
+                for k in point_keys:
+                    if k in edge and isinstance(edge[k], (list, tuple)) and len(edge[k]) >= 2:
+                        xs.append(float(edge[k][0]))
+                        ys.append(float(edge[k][1]))
+
+    if not xs or not ys:
+        return None
+    return min(xs), max(xs), min(ys), max(ys)
+
+
+def get_setup_reference_point(
+    parent: FaceSetupParent,
+    rotated_part_payload: Optional[Dict[str, Any]] = None
+) -> Tuple[float, float]:
+    """Determines the (X, Y) origin point based on reference bounds, part bounds, or custom point."""
+    # 1. When None is selected, do not shift any coordinates
+    if parent.ref_origin == RefOrigin.NONE:
+        return (0.0, 0.0)
+
+    # 2. Custom Point override    
+    if parent.ref_origin == RefOrigin.CUSTOM:
+        return parent.custom_ref_pt
+
+    # 3. Use fixture reference bounds if present, otherwise use rotated part bounds
+    bounds: Optional[Tuple[float, float, float, float]] = None
+    if parent.fixture_child.raw_fixture_data:
+        rotated_fc = rotate_cad_payload(parent.fixture_child.raw_fixture_data, parent.rotation_deg)
+        bounds = get_payload_bounds(rotated_fc)
+
+    if bounds is None and rotated_part_payload:
+        bounds = get_payload_bounds(rotated_part_payload)
+
+    if bounds is None:
+        bounds = (parent.min_x, parent.max_x, parent.min_y, parent.max_y)
+
+    min_x, max_x, min_y, max_y = bounds
+
+    # 4. Compute origin based on selected alignment
+    if parent.ref_origin == RefOrigin.LOWER_LEFT:
+        ref_x, ref_y = min_x, min_y
+    elif parent.ref_origin == RefOrigin.LOWER_RIGHT:
+        ref_x, ref_y = max_x, min_y
+    elif parent.ref_origin == RefOrigin.UPPER_LEFT:
+        ref_x, ref_y = min_x, max_y
+    elif parent.ref_origin == RefOrigin.UPPER_RIGHT:
+        ref_x, ref_y = max_x, max_y
+    elif parent.ref_origin == RefOrigin.CENTER:
+        ref_x = (min_x + max_x) * 0.5
+        ref_y = (min_y + max_y) * 0.5
+    else:
+        ref_x, ref_y = min_x, min_y
+
+    return round(ref_x, 4), round(ref_y, 4)
+
+
+def translate_cad_payload(payload: Dict[str, Any], dx: float, dy: float) -> Dict[str, Any]:
+    """Translates all 2D coordinates in a CAD payload by (dx, dy)."""
+    if abs(dx) < 1e-6 and abs(dy) < 1e-6:
+        return payload
+
+    def shift_pt(pt: List[float]) -> List[float]:
+        if not pt or len(pt) < 2:
+            return pt
+        return [round(pt[0] + dx, 4), round(pt[1] + dy, 4)] + list(pt[2:])
+
+    point_keys = ("p1", "p2", "p_mid", "center", "c", "center_pt")
+
+    for face in payload.get("entities", []):
+        if not isinstance(face, dict):
+            continue
+        # plane = face.get("plane", {})
+        # if "origin" in plane and len(plane["origin"]) >= 2:
+        #     plane["origin"] = shift_pt(plane["origin"])
+
+        for loop in face.get("loops", []):
+            for edge in loop.get("edges", []):
+                for k in point_keys:
+                    if k in edge and isinstance(edge[k], (list, tuple)):
+                        edge[k] = shift_pt(list(edge[k]))
+
+    return payload
+# --- camGui.py: replace attach_fixture_to_parent stub ---
+
+# --- camGui.py: update derive_fixture_geometry() ---
+
+def derive_fixture_geometry(parent: FaceSetupParent) -> None:
+    """Derives rotated and origin-translated fixture boundary, extents, and Z height."""
+    fc = parent.fixture_child
+    if not fc.raw_fixture_data:
+        return
+
+    # 1. Project rotated copy
+    rotated_fc = rotate_cad_payload(fc.raw_fixture_data, parent.rotation_deg)
+
+    # 2. Translate by the active setup origin offset
+    translated_fc = translate_cad_payload(
+        rotated_fc, parent.origin_offset[0], parent.origin_offset[1]
+    )
+
+    faces = [f for f in translated_fc.get("entities", []) if isinstance(f, dict) and f.get("type") == "FACE"]
+    if not faces:
+        return
+    fixture_face = faces[0]
+
+    # 3. Discretize loops into point coordinates
+    addPoints({"entities": [fixture_face]})
+
+    # 4. Extract outer boundary loop
+    outer_pts: List[Tuple[float, float]] = []
+    for loop in fixture_face.get("loops", []):
+        if loop.get("is_outer", True):
+            pts = loop.get("points", [])
+            outer_pts = [(round(p.x, 4), round(p.y, 4)) for p in pts]
+            break
+
+    if not outer_pts and fixture_face.get("loops"):
+        pts = fixture_face["loops"][0].get("points", [])
+        outer_pts = [(round(p.x, 4), round(p.y, 4)) for p in pts]
+
+    if outer_pts:
+        xs = [p[0] for p in outer_pts]
+        ys = [p[1] for p in outer_pts]
+        fc.min_x = min(xs)
+        fc.max_x = max(xs)
+        fc.min_y = min(ys)
+        fc.max_y = max(ys)
+        fc.fixtures = [outer_pts]
+
+    # 5. Extract Z height
+    z_vals: List[float] = []
+    plane = fixture_face.get("plane", {})
+    if "origin" in plane and len(plane["origin"]) > 2:
+        z_vals.append(float(plane["origin"][2]))
+
+    for loop in fixture_face.get("loops", []):
+        for edge in loop.get("edges", []):
+            for k in ("p1", "p2", "center", "c"):
+                if k in edge and len(edge[k]) > 2:
+                    z_vals.append(float(edge[k][2]))
+
+    fc.z_top = round(max(z_vals), 4) if z_vals else 0.0
+
+def add_cad_to_fixture_child(
+    parent: FaceSetupParent,
+    cad_json: Union[Dict[str, Any], List[Dict[str, Any]]],
+    part_name: Optional[str] = None,
+) -> None:
+    """Normalizes CAD JSON, stores pristine raw fixture data, and derives geometry."""
+    if isinstance(cad_json, list):
+        entities_payload: Dict[str, Any] = {"entities": cad_json}
+    elif isinstance(cad_json, dict) and "entities" not in cad_json:
+        entities_payload = {"entities": [cad_json]}
+    else:
+        entities_payload = cad_json
+
+    # Store raw CAD dictionary
+    parent.fixture_child.raw_fixture_data = entities_payload
+
+    # Derive rotated polygon, extents, and Z
+    derive_fixture_geometry(parent)
+
+# --- camGui.py: update derive_clamps_geometry() ---
+def derive_clamps_geometry(parent: FaceSetupParent) -> None:
+    """Derives rotated and origin-translated clamp boundary polygons and max Z."""
+    fc = parent.fixture_child
+    if not fc.raw_clamps_data:
+        return
+
+    # 1. Project rotated copy
+    rotated_clamps = rotate_cad_payload(fc.raw_clamps_data, parent.rotation_deg)
+
+    # 2. Translate by the active setup origin offset
+    translated_clamps = translate_cad_payload(
+        rotated_clamps, parent.origin_offset[0], parent.origin_offset[1]
+    )
+
+    # 3. Discretize loops into point coordinates
+    addPoints(translated_clamps)
+
+    faces = [f for f in translated_clamps.get("entities", []) if isinstance(f, dict) and f.get("type") == "FACE"]
+    if not faces:
+        return
+
+    clamp_polys: List[List[Tuple[float, float]]] = []
+    z_vals: List[float] = []
+
+    for face in faces:
+        outer_pts: List[Tuple[float, float]] = []
+        for loop in face.get("loops", []):
+            if loop.get("is_outer", True):
+                pts = loop.get("points", [])
+                outer_pts = [(round(p.x, 4), round(p.y, 4)) for p in pts]
+                break
+
+        if not outer_pts and face.get("loops"):
+            pts = face["loops"][0].get("points", [])
+            outer_pts = [(round(p.x, 4), round(p.y, 4)) for p in pts]
+
+        if outer_pts:
+            clamp_polys.append(outer_pts)
+
+        plane = face.get("plane", {})
+        if "origin" in plane and len(plane["origin"]) > 2:
+            z_vals.append(float(plane["origin"][2]))
+
+        for loop in face.get("loops", []):
+            for edge in loop.get("edges", []):
+                for k in ("p1", "p2", "center", "c"):
+                    if k in edge and len(edge[k]) > 2:
+                        z_vals.append(float(edge[k][2]))
+
+    fc.clamps = clamp_polys
+    fc.clamp_z_max = round(max(z_vals), 4) if z_vals else 0.0
+
+def add_clamps_to_fixture_child(
+    parent: FaceSetupParent,
+    cad_json: Union[Dict[str, Any], List[Dict[str, Any]]],
+    part_name: Optional[str] = None,
+) -> None:
+    """Stores pristine raw clamp CAD data and derives rotated polygons and max Z."""
+    if isinstance(cad_json, list):
+        entities_payload: Dict[str, Any] = {"entities": cad_json}
+    elif isinstance(cad_json, dict) and "entities" not in cad_json:
+        entities_payload = {"entities": [cad_json]}
+    else:
+        entities_payload = cad_json
+
+    # Store raw CAD dictionary
+    parent.fixture_child.raw_clamps_data = entities_payload
+
+    # Derive rotated polygons and max Z
+    derive_clamps_geometry(parent)
+
 # ==============================================================================
 # 4. PLOTLY CAD FIGURE
 # ==============================================================================
@@ -420,7 +788,6 @@ def build_plotly_figure() -> go.Figure:
     fig = go.Figure()
     parent = state.active_parent
 
-    # 1. Draw Fixtures / Clamps (Child 1 of active parent)
     # 1a. Draw Fixtures (Orange Dashed)
     for f_idx, poly in enumerate(parent.fixture_child.fixtures):
         px = [pt[0] for pt in poly] + [poly[0][0]]
@@ -638,6 +1005,7 @@ def serialize_child(child: MachiningChild) -> Dict[str, Any]:
     elif isinstance(child, FinishWallChild):
         op_type = OpType.FINISH_WALL
     else:
+        # noinspection unreachable-code
         op_type = getattr(child, "op_type", "UNKNOWN")
 
     child_dict: Dict[str, Any] = {
@@ -704,6 +1072,8 @@ def serialize_job(app_state: AppState) -> Dict[str, Any]:
             "rotation_deg": p.rotation_deg,
             "ref_origin": p.ref_origin,
             "custom_ref_pt": list(p.custom_ref_pt),
+            "origin_pt": list(p.origin_pt),
+            "origin_offset": list(p.origin_offset),
             "z_top": p.z_top,
             "z_bottom": p.z_bottom,
             "stock": [p.min_x, p.min_y, p.max_x, p.max_y],
@@ -715,6 +1085,14 @@ def serialize_job(app_state: AppState) -> Dict[str, Any]:
                 "clamps": p.fixture_child.clamps,
                 "keepout_margin": p.fixture_child.keepout_margin,
                 "is_expanded": p.fixture_child.is_expanded,
+                "raw_fixture_data": p.fixture_child.raw_fixture_data,
+                "min_x": p.fixture_child.min_x,
+                "max_x": p.fixture_child.max_x,
+                "min_y": p.fixture_child.min_y,
+                "max_y": p.fixture_child.max_y,
+                "z_top": p.fixture_child.z_top,
+                "raw_clamps_data": p.fixture_child.raw_clamps_data,
+                "clamp_z_max": p.fixture_child.clamp_z_max,
             },
             "children": [serialize_child(c) for c in p.machining_children],
         }
@@ -737,7 +1115,8 @@ def deserialize_job(app_state: AppState, job_data: Dict[str, Any]) -> None:
         p.part_name = p_data.get("part_name", p.part_name)
         p.rotation_deg = p_data.get("rotation_deg", p.rotation_deg)
         p.ref_origin = p_data.get("ref_origin", p.ref_origin)
-        p.custom_ref_pt = tuple(p_data.get("custom_ref_pt", [0.0, 0.0]))
+        raw_pt =tuple(p_data.get("custom_ref_pt", [0.0, 0.0]))
+        p.custom_ref_pt = (float(raw_pt[0]), float(raw_pt[1]))
         p.z_top = p_data.get("z_top", p.z_top)
         p.z_bottom = p_data.get("z_bottom", p.z_bottom)
         p.is_expanded = p_data.get("is_expanded", True)
@@ -752,6 +1131,7 @@ def deserialize_job(app_state: AppState, job_data: Dict[str, Any]) -> None:
         raw_cad = p_data.get("raw_cad_data")
         if raw_cad:
             attach_cad_face_to_parent(p, raw_cad, part_name=p.part_name)
+            derive_parent_geometry(p)
 
         # Restore Fixtures & Clamps
         fc_data = p_data.get("fixture", {})
@@ -759,6 +1139,21 @@ def deserialize_job(app_state: AppState, job_data: Dict[str, Any]) -> None:
         p.fixture_child.clamps = fc_data.get("clamps", [])
         p.fixture_child.keepout_margin = fc_data.get("keepout_margin", 1.0)
         p.fixture_child.is_expanded = fc_data.get("is_expanded", True)
+        p.fixture_child.min_x = fc_data.get("min_x", 0.0)
+        p.fixture_child.max_x = fc_data.get("max_x", 0.0)
+        p.fixture_child.min_y = fc_data.get("min_y", 0.0)
+        p.fixture_child.max_y = fc_data.get("max_y", 0.0)
+        p.fixture_child.z_top = fc_data.get("z_top", 0.0)
+
+        raw_fixture = fc_data.get("raw_fixture_data")
+        if raw_fixture:
+            p.fixture_child.raw_fixture_data = raw_fixture
+            derive_fixture_geometry(p)
+
+        raw_clamps = fc_data.get("raw_clamps_data")
+        if raw_clamps:
+            p.fixture_child.raw_clamps_data = raw_clamps
+            derive_clamps_geometry(p)
 
         # Restore Child Machining Operations
         p.machining_children = []
@@ -766,6 +1161,16 @@ def deserialize_job(app_state: AppState, job_data: Dict[str, Any]) -> None:
             child_obj = deserialize_child(c_data)
             if child_obj:
                 p.machining_children.append(child_obj)
+
+        p.ref_origin = p_data.get("ref_origin", p.ref_origin)
+        raw_pt = tuple(p_data.get("custom_ref_pt", [0.0, 0.0]))
+
+        p.custom_ref_pt = (float(raw_pt[0]), float(raw_pt[1]))
+        orig_pt = tuple(p_data.get("origin_pt", [0.0, 0.0]))
+
+        p.origin_pt = (float(orig_pt[0]), float(orig_pt[1]))
+        orig_off = tuple(p_data.get("origin_offset", [0.0, 0.0]))
+        p.origin_offset = (float(orig_off[0]), float(orig_off[1]))
 
         loaded_parents.append(p)
 
@@ -775,12 +1180,6 @@ def deserialize_job(app_state: AppState, job_data: Dict[str, Any]) -> None:
             job_data.get("active_parent_idx", 0), len(loaded_parents) - 1
         )    
 # --- cam_gui.py: inside # 5. JOB SERIALIZATION & PERSISTENCE ---
-
-# import os
-from pathlib import Path
-import tkinter as tk
-from tkinter import filedialog
-from nicegui import run
 
 def pick_save_file() -> Optional[str]:
     """Opens a native Windows Save As dialog brought to the front."""
@@ -807,15 +1206,27 @@ def pick_open_file() -> Optional[str]:
     )
     root.destroy()
     return file_path if file_path else None
+
 # ==============================================================================
 # 6. MAIN GUI APPLICATION
 # ==============================================================================
 
-from AlibreJson import jsonPretty, format_points_only
-
 @ui.page("/")
 def main_page() -> None:
     ui.dark_mode().enable()
+
+    ui.add_head_html("""
+    <style>
+        .no-stepper input::-webkit-outer-spin-button,
+        .no-stepper input::-webkit-inner-spin-button {
+            -webkit-appearance: none !important;
+            margin: 0 !important;
+        }
+        .no-stepper input[type=number] {
+            -moz-appearance: textfield !important;
+        }
+    </style>
+    """)
 
     # Title Bar
     with ui.row().classes("w-full items-center justify-between q-px-md q-py-xs bg-zinc-900 border-b border-zinc-800"):
@@ -832,16 +1243,14 @@ def main_page() -> None:
         # ======================================================================
         with ui.column().classes("w-5/12 h-full flex flex-col no-wrap bg-zinc-900/60 p-3 rounded-lg border border-zinc-800"):
 
-            # Asynchronous Windows Save As Dialog
+            # Asynchronous Windows File Dialog Handlers
             async def on_save_clicked() -> None:
                 file_path = await run.io_bound(pick_save_file)
                 if not file_path:
-                    return  # User clicked Cancel
-
+                    return
                 try:
                     job_dict = serialize_job(state)
                     with open(file_path, "w", encoding="utf-8") as f:
-                        # json.dump(job_dict, f, indent=2)
                         tmp = format_points_only(jsonPretty(job_dict), max_points=None)
                         f.write(tmp)
                     filename = Path(file_path).name
@@ -849,12 +1258,10 @@ def main_page() -> None:
                 except Exception as err:
                     ui.notify(f"Save failed: {err}", color="negative", position="top")
 
-            # Asynchronous Windows Open File Dialog
             async def on_load_clicked() -> None:
                 file_path = await run.io_bound(pick_open_file)
                 if not file_path:
-                    return  # User clicked Cancel
-
+                    return
                 try:
                     with open(file_path, "r", encoding="utf-8") as f:
                         job_dict = json.load(f)
@@ -865,10 +1272,17 @@ def main_page() -> None:
                 except Exception as err:
                     ui.notify(f"Load failed: {err}", color="negative", position="top")
 
-            ui.button("Save As...", icon="save", on_click=on_save_clicked).props("dense outline color=positive size=sm")
-            ui.button("Open...", icon="folder_open", on_click=on_load_clicked).props("dense outline color=secondary size=sm")
+            # Title Bar (Save & Open Horizontally on Top)
+            with ui.row().classes("w-full items-center justify-between q-px-md q-py-xs bg-zinc-900 border-b border-zinc-800"):
+                with ui.row().classes("items-center gap-2"):
+                    ui.icon("layers", color="primary").classes("text-xl")
+                    ui.label("CAM Recipe Builder").classes("text-h6 font-bold text-zinc-100")
+                    ui.separator().props("vertical").classes("q-mx-sm h-6")
 
-            ui.separator().props("vertical").classes("q-mx-xs")
+                    # Top-Line File Buttons
+                    ui.button("Save As...", icon="save", on_click=on_save_clicked).props("dense outline color=positive size=sm")
+                    ui.button("Open...", icon="folder_open", on_click=on_load_clicked).props("dense outline color=secondary size=sm")
+
             status_label = ui.label(state.status_message).classes("text-caption text-zinc-400 font-mono")
             
             # Pinned Controls
@@ -894,14 +1308,14 @@ def main_page() -> None:
                         ui.button("Expand All", on_click=lambda: set_all_expanded(True)).props("dense flat size=xs text-color=zinc-400")
                         ui.button("Collapse All", on_click=lambda: set_all_expanded(False)).props("dense flat size=xs text-color=zinc-400")
 
-                # Action Button Row (Add Face Setup + Add Child Passes)
-                with ui.row().classes("w-full gap-1 items-center flex-wrap bg-zinc-950/80 q-pa-xs rounded border border-zinc-800"):
-                    ui.button("+ Face Setup", on_click=lambda: add_parent_face()).props("dense outline size=xs color=primary icon=add")
-                    ui.separator().props("vertical").classes("q-mx-xs")
-                    ui.button("+ Pocket", on_click=lambda: add_pass_to_active(PocketChild())).props("dense outline size=xs color=secondary")
-                    ui.button("+ Corner Peel", on_click=lambda: add_pass_to_active(CornerPeelChild(target_edge_id=state.selected_edge_id))).props("dense outline size=xs color=warning")
-                    ui.button("+ Finish Wall", on_click=lambda: add_pass_to_active(FinishWallChild())).props("dense outline size=xs color=positive")
-
+                with ui.row().classes("w-full gap-2 items-center bg-zinc-950/80 q-pa-xs rounded border border-zinc-800"):
+                    ui.button("+ Face Setup", on_click=lambda: add_parent_face()).props("dense outline size=sm color=primary icon=add")
+                    
+                    with ui.dropdown_button("+ Add Pass", icon="playlist_add").props("dense outline size=sm color=secondary"):
+                        ui.item("HSM Pocket", on_click=lambda: add_pass_to_active(PocketChild()))
+                        ui.item("Corner Peel", on_click=lambda: add_pass_to_active(CornerPeelChild(target_edge_id=state.selected_edge_id)))
+                        ui.item("Finish Wall", on_click=lambda: add_pass_to_active(FinishWallChild()))
+                        
             # Scrolling Container for Parents & Children Cards
             with ui.scroll_area().classes("w-full grow q-mt-sm pr-2"):
                 recipe_container = ui.column().classes("w-full gap-3")
@@ -1148,21 +1562,20 @@ def main_page() -> None:
         part_name = resp.get("part", None)
         print("part", part_name)
         # --- cam_gui.py: inside execute_alibre_action (main_page) ---
+        cad_data = None
+        if isinstance(jsonData, str):
+            try:
+                cad_data = json.loads(jsonData)
+            except JSONDecodeError as e:
+                print("JSONDecodeError", e)
+            except TypeError as e:
+                print("TypeError", e)
+        elif isinstance(jsonData, (dict, list)):
+            cad_data = resp
+        # +++
         if action == GET_PART:
-            cad_data = None
-            if isinstance(jsonData, str):
-                try:
-                    cad_data = json.loads(jsonData)
-                except JSONDecodeError as e:
-                    print("JSONDecodeError", e)
-                except TypeError as e:
-                    print("TypeError", e)
-            elif isinstance(jsonData, (dict, list)):
-                cad_data = resp
-
-            # +++
             if cad_data:
-                target_parent = state.active_parent
+                # target_parent = state.active_parent
 
                 # ==============================================================
                 # >>> INITIAL ROTATION CHECK <<<
@@ -1182,23 +1595,35 @@ def main_page() -> None:
                 state.status_message = "Alibre: Connected (Loaded fallback geometry)."
 
         elif action == GET_FIXTURE:
-            # Load static or vise fixture boundaries into fixtures list
-            vise_poly = [(0.0, -15.0), (100.0, -15.0), (100.0, 0.0), (0.0, 0.0)]
-            state.active_parent.fixture_child.fixtures = [vise_poly]
-            state.status_message = "Alibre: Fixture geometry loaded."
+            if cad_data:
+                add_cad_to_fixture_child(state.active_parent, cad_data, part_name)
+            else:
+                # Load static or vise fixture boundaries into fixtures list
+                vise_poly = [(0.0, -15.0), (100.0, -15.0), (100.0, 0.0), (0.0, 0.0)]
+                state.active_parent.fixture_child.fixtures = [vise_poly]
+                state.status_message = "Alibre: Fixture geometry loaded."
 
         elif action == GET_CLAMPS:
-            # Dedicated action to populate clamps list
-            clamp_poly = [(68.0, 52.0), (75.5, 52.0), (75.5, 65.0), (68.0, 65.0)]
-            state.active_parent.fixture_child.clamps = [clamp_poly]
-            state.status_message = "Alibre: 1 Clamp polygon loaded."
+            if cad_data:
+                add_clamps_to_fixture_child(state.active_parent, cad_data)
+                count = len(state.active_parent.fixture_child.clamps)
+                z_max = state.active_parent.fixture_child.clamp_z_max
+                state.status_message = f"Alibre: Loaded {count} clamp(s) [Max Z={z_max:.2f}]."
+            else:
+                # Dedicated action to populate clamps list
+                clamp_poly = [(68.0, 52.0), (75.5, 52.0), (75.5, 65.0), (68.0, 65.0)]
+                state.active_parent.fixture_child.clamps = [clamp_poly]
+                state.status_message = "Alibre: 1 Clamp polygon loaded."
 
         elif action == GET_CUSTOM_REF:
-            # Query custom reference origin from selected vertex/point in Alibre
-            ref_x, ref_y = resp.get("x", 0.0), resp.get("y", 0.0)
-            state.active_parent.ref_origin = RefOrigin.CUSTOM
-            state.active_parent.custom_ref_pt = (round(float(ref_x), 3), round(float(ref_y), 3))
-            state.status_message = f"Alibre: Set custom reference position to ({ref_x:.2f}, {ref_y:.2f})."
+            if cad_data:
+                pass
+            else:
+                # Query custom reference origin from selected vertex/point in Alibre
+                ref_x, ref_y = resp.get("x", 0.0), resp.get("y", 0.0)
+                state.active_parent.ref_origin = RefOrigin.CUSTOM
+                state.active_parent.custom_ref_pt = (round(float(ref_x), 3), round(float(ref_y), 3))
+                state.status_message = f"Alibre: Set custom reference position to ({ref_x:.2f}, {ref_y:.2f})."
 
         elif action == PING_BRIDGE:
             state.status_message = (
@@ -1225,16 +1650,16 @@ def main_page() -> None:
 
             with ui.column().classes("w-full gap-2 q-my-sm"):
                 ui.label("Speeds & Feeds").classes("text-caption font-bold text-zinc-400")
-                ui.number("Spindle RPM", value=adv.spindle_rpm, on_change=lambda e: update_adv_int("spindle_rpm", int(e.value))).props("dense outlined dark")
-                ui.number("Rough Feed (mm/min)", value=adv.feed_rough, on_change=lambda e: update_adv_float("feed_rough", float(e.value))).props("dense outlined dark")
-                ui.number("Finish Feed (mm/min)", value=adv.feed_finish, on_change=lambda e: update_adv_float("feed_finish", float(e.value))).props("dense outlined dark")
-                ui.number("Plunge Feed (mm/min)", value=adv.feed_plunge, on_change=lambda e: update_adv_float("feed_plunge", float(e.value))).props("dense outlined dark")
+                ui.number("Spindle RPM", value=adv.spindle_rpm, on_change=lambda e: update_adv_int("spindle_rpm", int(e.value or 0))).props("dense outlined dark")
+                ui.number("Rough Feed (mm/min)", value=adv.feed_rough, on_change=lambda e: update_adv_float("feed_rough", float(e.value or 0.0))).props("dense outlined dark")
+                ui.number("Finish Feed (mm/min)", value=adv.feed_finish, on_change=lambda e: update_adv_float("feed_finish", float(e.value or 0.0))).props("dense outlined dark")
+                ui.number("Plunge Feed (mm/min)", value=adv.feed_plunge, on_change=lambda e: update_adv_float("feed_plunge", float(e.value or 0.0))).props("dense outlined dark")
 
                 ui.separator().classes("bg-zinc-800 q-my-xs")
                 ui.label("Depths & Clearance").classes("text-caption font-bold text-zinc-400")
-                ui.number("Z Stepdown (mm)", value=adv.z_stepdown, on_change=lambda e: update_adv_float("z_stepdown", float(e.value))).props("dense outlined dark")
-                ui.number("Helical Ramp (deg)", value=adv.ramp_angle_deg, on_change=lambda e: update_adv_float("ramp_angle_deg", float(e.value))).props("dense outlined dark")
-                ui.number("Safe Z Clearance (mm)", value=adv.z_safe, on_change=lambda e: update_adv_float("z_safe", float(e.value))).props("dense outlined dark")
+                ui.number("Z Stepdown (mm)", value=adv.z_stepdown, on_change=lambda e: update_adv_float("z_stepdown", float(e.value or 0.0))).props("dense outlined dark")
+                ui.number("Helical Ramp (deg)", value=adv.ramp_angle_deg, on_change=lambda e: update_adv_float("ramp_angle_deg", float(e.value or 0.0))).props("dense outlined dark")
+                ui.number("Safe Z Clearance (mm)", value=adv.z_safe, on_change=lambda e: update_adv_float("z_safe", float(e.value or 0.0))).props("dense outlined dark")
 
             def on_dialog_done() -> None:
                 dialog.close()
@@ -1281,17 +1706,6 @@ def main_page() -> None:
                         ui.label(
                             f"({pass_count} passes) — Z:[{p.z_top} to {p.z_bottom}]"
                         ).classes("text-xs text-zinc-400 truncate")
-            # with ui.row().classes("w-full items-center justify-between no-wrap q-px-xs"):
-            #     with ui.row().classes("items-center gap-1 cursor-pointer grow").on(
-            #         'click', lambda p_obj=p, i=p_idx: toggle_parent_expanded(p_obj, i)
-            #     ):
-            #         ui.icon("expand_more" if p.is_expanded else "chevron_right", color="primary").classes("text-md")
-            #         ui.label(f"PARENT #{p_idx + 1}: {p.face_name}").classes("text-xs font-bold text-indigo-400")
-            #         if is_active:
-            #             ui.badge("ACTIVE", color="indigo").props("text-color=white size=xs")
-            #         if not p.is_expanded:
-            #             pass_count = len(p.machining_children)
-            #             ui.label(f"({pass_count} passes) — Z:[{p.z_top} to {p.z_bottom}]").classes("text-xs text-zinc-400 truncate")
 
                 # Move Parent & Delete Parent (With Confirmation)
                 with ui.row().classes("items-center gap-1 shrink-0"):
@@ -1305,13 +1719,14 @@ def main_page() -> None:
             if p.is_expanded:
                 with ui.column().classes("w-full q-mt-xs q-px-xs gap-2 border-t border-zinc-900 q-pt-xs"):
                     with ui.row().classes("w-full gap-2 items-center"):
-                        ui.number("Z Top", value=p.z_top, on_change=lambda e, p_obj=p: update_parent_param(p_obj, "z_top", float(e.value))).classes("w-16").props("dense outlined dark")
-                        ui.number("Z Floor", value=p.z_bottom, on_change=lambda e, p_obj=p: update_parent_param(p_obj, "z_bottom", float(e.value))).classes("w-16").props("dense outlined dark")
-                        ui.number("Stock W", value=p.max_x - p.min_x, on_change=lambda e, p_obj=p: update_stock_dimension(p_obj, "width", float(e.value))).classes("w-20").props("dense outlined dark")
-                        ui.number("Stock H", value=p.max_y - p.min_y, on_change=lambda e, p_obj=p: update_stock_dimension(p_obj, "height", float(e.value))).classes("w-20").props("dense outlined dark")
+                        ui.number("Z Top", value=p.z_top, on_change=lambda e, p_obj=p: update_parent_param(p_obj, "z_top", float(e.value or 0.0))).classes("w-16 no-stepper").props("dense outlined dark")
+                        ui.number("Z Floor", value=p.z_bottom, on_change=lambda e, p_obj=p: update_parent_param(p_obj, "z_bottom", float(e.value or 0.0))).classes("w-16 no-stepper").props("dense outlined dark")
+                        ui.number("Stock W", value=p.max_x - p.min_x, on_change=lambda e, p_obj=p: update_stock_dimension(p_obj, "width", float(e.value or 0.0))).classes("w-20 no-stepper").props("dense outlined dark")
+                        ui.number("Stock H", value=p.max_y - p.min_y, on_change=lambda e, p_obj=p: update_stock_dimension(p_obj, "height", float(e.value or 0.0))).classes("w-20 no-stepper").props("dense outlined dark")
 
                         # Reference Origin Dropdown
                         ref_options = [
+                            RefOrigin.NONE,                            
                             RefOrigin.LOWER_LEFT,
                             RefOrigin.LOWER_RIGHT,
                             RefOrigin.UPPER_LEFT,
@@ -1319,13 +1734,18 @@ def main_page() -> None:
                             RefOrigin.CENTER,
                             RefOrigin.CUSTOM,
                         ]
-                        # Safe fallback: guarantee value exists in ref_options
                         if p.ref_origin not in ref_options:
-                            p.ref_origin = RefOrigin.LOWER_LEFT
+                            p.ref_origin = RefOrigin.NONE
+                            
+                        # Safe fallback: guarantee value exists in ref_options
+                        # if p.ref_origin not in ref_options:
+                        #     p.ref_origin = RefOrigin.LOWER_LEFT
 
                         def on_ref_origin_change( e: events.ValueChangeEventArguments) -> None:
                             #lambda e, p_obj=p: (
                             p.ref_origin = str(e.value)
+                            # Re-derive part, fixtures, and clamps translated to the new origin
+                            derive_parent_geometry(p)                            
                             refresh_ui()
 
                         ui.select(
@@ -1338,19 +1758,15 @@ def main_page() -> None:
                         # Display custom coords if CUSTOM is selected
                         if p.ref_origin == RefOrigin.CUSTOM:
                             ui.label(f"Ref: ({p.custom_ref_pt[0]:.2f}, {p.custom_ref_pt[1]:.2f})").classes("text-xs font-mono text-cyan-400 font-bold")
+                        elif p.ref_origin != RefOrigin.NONE:
+                            ui.label(f"Shift: ({p.origin_offset[0]:.2f}, {p.origin_offset[1]:.2f})").classes("text-xs font-mono text-zinc-400")                            
 
                         def on_rotation_change(e: events.ValueChangeEventArguments) -> None:
                             new_angle = int(e.value)
                             p.rotation_deg = new_angle
 
-                            # ==========================================================
-                            # >>> CALL YOUR ROTATION CODE HERE <<<
-                            # If you rotate the raw JSON before conversion:
-                            #   p.raw_cad_data = my_rotate_json(p.raw_cad_data, new_angle)
-                            #   attach_cad_face_to_parent(p, p.raw_cad_data, p.part_name)
-                            # Or if you rotate the existing Line/Arc segments directly:
-                            #   p.segments = my_rotate_segments(p.segments, new_angle)
-                            # ==========================================================
+                            # Re-derive all setup geometry non-destructively from raw_cad_data
+                            derive_parent_geometry(p)
 
                             ui.notify(f"Part rotated to {new_angle}°", color="info")
                             refresh_ui()
@@ -1394,8 +1810,8 @@ def main_page() -> None:
                 with ui.row().classes("w-full gap-2 items-center q-px-xs q-py-xs border-t border-zinc-800"):
                     ui.number(
                         "Safety Margin (mm)", value=fc.keepout_margin,
-                        on_change=lambda e, fc_obj=fc: update_fixture_margin(fc_obj, float(e.value))
-                    ).classes("w-32").props("dense outlined dark")
+                        on_change=lambda e, fc_obj=fc: update_fixture_margin(fc_obj, float(e.value or 0.0))
+                    ).classes("w-32 no-stepper").props("dense outlined dark")
                     ui.label(f"{len(fc.polygons)} clamp polygon(s) active").classes("text-xs text-zinc-400 italic")
 
                     ui.label(f"Fixtures: {len(fc.fixtures)}").classes("text-xs text-orange-400 font-mono")
@@ -1456,10 +1872,11 @@ def main_page() -> None:
                         cur_val = getattr(child, f_def.name, f_def.default)
 
                         if f_def.field_type == FieldType.NUMBER:
+                            stepper_class = "" if f_def.show_stepper else "no-stepper"
                             ui.number(
                                 f_def.label, value=cur_val, 
-                                on_change=lambda e, c=child, attr=f_def.name: on_child_param_change(c, attr, float(e.value))
-                            ).classes(f_def.width).props("dense outlined dark")
+                                on_change=lambda e, c=child, attr=f_def.name: on_child_param_change(c, attr, float(e.value or 0.0))
+                            ).classes(f"{f_def.width} {stepper_class}").props("dense outlined dark")
 
                         elif f_def.field_type == FieldType.SELECT:
                             ui.select(
@@ -1478,49 +1895,35 @@ def main_page() -> None:
                     if template.advanced_fields:
                         ui.button(
                             "⚙ Advanced", 
-                            on_click=lambda c=child, i=idx, t=template: open_generic_advanced_dialog(c, i, t)
+                            on_click=lambda c=child, i=idx, t=template: open_generic_advanced_dialog(c, t) # i,
                         ).props("dense outline size=xs color=primary")
 
         def open_generic_advanced_dialog(
-            child: MachiningChild,
-            idx: int,
-            template: OpTemplate
+            gChild: MachiningChild,
+            # i: int,
+            gTemplate: OpTemplate
         ) -> None:
             """Dynamically renders the Advanced modal dialog from template.advanced_fields."""
-            adv_obj = getattr(child, "advanced", None)
+            adv_obj = getattr(gChild, "advanced", None)
             if adv_obj is None:
                 return
 
             with ui.dialog() as dialog, ui.card().classes(
                     "w-96 bg-zinc-900 border border-zinc-700 p-4"
             ):
-                ui.label(f"{template.title} — Advanced Settings").classes(
+                ui.label(f"{gTemplate.title} — Advanced Settings").classes(
                     "text-subtitle1 font-bold text-zinc-100"
                 )
 
                 with ui.column().classes("w-full gap-2 q-my-sm"):
-                    for f_def in template.advanced_fields:
-                        cur_val = getattr(adv_obj, f_def.name, f_def.default)
+                    for fDef in gTemplate.advanced_fields:
+                        curVal = getattr(adv_obj, fDef.name, fDef.default)
 
-                        if f_def.field_type == FieldType.NUMBER:
-                            ui.number(
-                                f_def.label, value=cur_val,
-                                on_change=lambda e, attr=f_def.name: setattr(
-                                    adv_obj,
-                                    attr,
-                                    float(e.value)
-                                )
-                            ).classes("w-full").props("dense outlined dark")
+                        if fDef.field_type == FieldType.NUMBER:
+                            ui.number(fDef.label, value=curVal, on_change=lambda e, attr=fDef.name: setattr(adv_obj, attr, float(e.value or 0.0))).classes("w-full").props("dense outlined dark")
 
-                        elif f_def.field_type == FieldType.SELECT:
-                            ui.select(
-                                f_def.options or [], value=cur_val, label=f_def.label,
-                                on_change=lambda e, attr=f_def.name: setattr(
-                                    adv_obj,
-                                    attr,
-                                    str(e.value)
-                                )
-                            ).classes("w-full").props("dense outlined dark")
+                        elif fDef.field_type == FieldType.SELECT:
+                            ui.select(fDef.options or [], value=curVal, label=fDef.label, on_change=lambda e, attr=fDef.name: setattr(adv_obj, attr, str(e.value or 0.0))).classes("w-full").props("dense outlined dark")
 
                 def on_dialog_done() -> None:
                     dialog.close()
@@ -1536,8 +1939,8 @@ def main_page() -> None:
         # --- cam_gui.py: inside main_page() -> 7. CONTROLLER HELPERS ---
 
         def handle_child_action(
-            parent: FaceSetupParent,
-            child: MachiningChild,
+            rParent: FaceSetupParent,
+            rChile: MachiningChild,
             action_id: str
         ) -> None:
             """Centralized action router for template action buttons."""
@@ -1547,7 +1950,7 @@ def main_page() -> None:
                 # reveal_type(cam_fig_internal)
                 # camTest(parent.loopList, cam_fig_internal)
                 ui.notify(
-                    f"Generating G-Code for {child.__class__.__name__}...",
+                    f"Generating G-Code for {rChile.__class__.__name__}...",
                     color="positive"
                 )
                 # Example: pass parent & child to your generator
@@ -1557,7 +1960,11 @@ def main_page() -> None:
                 # refresh_ui()
 
                 # 1. Draw your CAM toolpath directly onto the figure
-                camTest(parent.loopList, cam_fig_internal)
+                if rParent.rotated_cad_data is not None:
+                    rParent.loopList = addPoints(rParent.rotated_cad_data)
+                else:
+                    rParent.loopList = addPoints(rParent.raw_cad_data)
+                camTest(rParent.loopList, cam_fig_internal)
 
                 # 2. Tell the Matplotlib element to redraw in browser
                 cam_plot.update()
@@ -1572,8 +1979,8 @@ def main_page() -> None:
                         color="warning"
                     )
                     return
-                if hasattr(child, "target_edge_id"):
-                    child.target_edge_id = state.active_parent.selected_edge_ref
+                if hasattr(rChile, "target_edge_id"):
+                    rChile.target_edge_id = int(state.active_parent.selected_edge_ref)
                     ui.notify(
                         f"Assigned edge [{state.active_parent.selected_edge_ref}] to operation.",
                         color="info"
@@ -1613,23 +2020,23 @@ def main_page() -> None:
             if child.is_expanded:
                 with ui.row().classes("w-full gap-2 items-center q-px-xs q-py-xs border-t border-zinc-900"):
                     if isinstance(child, PocketChild):
-                        ui.number("Tool R", value=child.tool_radius, on_change=lambda e, c=child: on_child_param_change(c, "tool_radius", float(e.value))).classes("w-16").props("dense outlined dark")
-                        ui.number("Stepover", value=child.stepover, on_change=lambda e, c=child: on_child_param_change(c, "stepover", float(e.value))).classes("w-16").props("dense outlined dark")
-                        ui.number("Wall Stock", value=child.stock_allowance, on_change=lambda e, c=child: on_child_param_change(c, "stock_allowance", float(e.value))).classes("w-16").props("dense outlined dark")
+                        ui.number("Tool R", value=child.tool_radius, on_change=lambda e, c=child: on_child_param_change(c, "tool_radius", float(e.value or 0.0))).classes("w-16").props("dense outlined dark")
+                        ui.number("Stepover", value=child.stepover, on_change=lambda e, c=child: on_child_param_change(c, "stepover", float(e.value or 0.0))).classes("w-16").props("dense outlined dark")
+                        ui.number("Wall Stock", value=child.stock_allowance, on_change=lambda e, c=child: on_child_param_change(c, "stock_allowance", float(e.value or 0.0))).classes("w-16").props("dense outlined dark")
                         ui.select(["climb", "zigzag"], value=child.cut_mode, label="Mode", on_change=lambda e, c=child: on_child_param_change(c, "cut_mode", str(e.value))).classes("w-20").props("dense outlined dark")
                         ui.button("⚙ Advanced", on_click=lambda c=child, i=idx: open_advanced_dialog(c, i)).props("dense outline size=xs color=primary")
 
                     elif isinstance(child, CornerPeelChild):
-                        ui.number("Tool R", value=child.tool_radius, on_change=lambda e, c=child: on_child_param_change(c, "tool_radius", float(e.value))).classes("w-16").props("dense outlined dark")
-                        ui.number("Stepover", value=child.stepover, on_change=lambda e, c=child: on_child_param_change(c, "stepover", float(e.value))).classes("w-16").props("dense outlined dark")
+                        ui.number("Tool R", value=child.tool_radius, on_change=lambda e, c=child: on_child_param_change(c, "tool_radius", float(e.value or 0.0))).classes("w-16").props("dense outlined dark")
+                        ui.number("Stepover", value=child.stepover, on_change=lambda e, c=child: on_child_param_change(c, "stepover", float(e.value or 0.0))).classes("w-16").props("dense outlined dark")
                         ui.select(["climb", "zigzag"], value=child.cut_mode, label="Mode", on_change=lambda e, c=child: on_child_param_change(c, "cut_mode", str(e.value))).classes("w-20").props("dense outlined dark")
                         ui.button("Use Picked Edge", on_click=lambda c=child: assign_edge_to_child(c)).props("dense outline size=xs color=warning icon=touch_app")
                         ui.button("⚙ Advanced", on_click=lambda c=child, i=idx: open_advanced_dialog(c, i)).props("dense outline size=xs color=primary")
 
                     elif isinstance(child, FinishWallChild):
-                        ui.number("Tool R", value=child.tool_radius, on_change=lambda e, c=child: on_child_param_change(c, "tool_radius", float(e.value))).classes("w-20").props("dense outlined dark")
-                        ui.number("Feed", value=child.feed_finish, on_change=lambda e, c=child: on_child_param_change(c, "feed_finish", float(e.value))).classes("w-20").props("dense outlined dark")
-                        ui.number("RPM", value=child.spindle_rpm, on_change=lambda e, c=child: on_child_param_change(c, "spindle_rpm", int(e.value))).classes("w-20").props("dense outlined dark")
+                        ui.number("Tool R", value=child.tool_radius, on_change=lambda e, c=child: on_child_param_change(c, "tool_radius", float(e.value or 0.0))).classes("w-20").props("dense outlined dark")
+                        ui.number("Feed", value=child.feed_finish, on_change=lambda e, c=child: on_child_param_change(c, "feed_finish", float(e.value or 0.0))).classes("w-20").props("dense outlined dark")
+                        ui.number("RPM", value=child.spindle_rpm, on_change=lambda e, c=child: on_child_param_change(c, "spindle_rpm", int(e.value or 0.0))).classes("w-20").props("dense outlined dark")
 
     # Initial Render
     refresh_ui()
