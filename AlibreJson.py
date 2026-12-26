@@ -1,31 +1,21 @@
 import json
 from sys import stdout
 from typing import Dict #  , List# , Union, Any
-
-#from AlibrePanel import AlibreBridgeClient
-# import math
 from geometry import (Arc, CCW, Line, newPoint, orientation, oString,
                       Point, splitArcsNew) #, radians, CW
 import re
 from typing import Any
 import copy
-# import numpy as np
-from hsmClearing1 import plan_hsm_pocket1, plot_hsm_pocket1
-from shapely.geometry import Point as ShapelyPoint
 import numpy as np
-
 import math
 from typing import List  # , Optional, Tuple
-# import matplotlib.pyplot as plt
-# from shapely.geometry import LineString, MultiLineString, MultiPolygon, Point as ShapelyPoint, Polygon
 from shapely.geometry import Point as ShapelyPoint, Polygon
-# Revealed type is "nicegui.elements.pyplot.MatplotlibFigure"
 import matplotlib.pyplot as plt
 
 def toShapely(p: Point) -> ShapelyPoint:
     return ShapelyPoint(p.x, p.y)
 
-from hsmClearing2 import hsmRun
+from hsmClearing import hsmRun
 
 def _format_inline(val: Any) -> str:
     """Renders primitives or small structures as compact single-line JSON."""
@@ -176,7 +166,7 @@ def format_points_only(
         if len(items) <= per_line:
             return f"{prefix}[{', '.join(items)}]"
 
-        if max_points is not None and len(items) > max_points and max_points >= 2:
+        if max_points is not None and len(items) > max_points >= 2:
             head_count = max_points - 1
             omitted = len(items) - max_points
             items = (
@@ -270,7 +260,7 @@ def pprint_json(
         if not items:
             return f"{prefix}[]"
 
-        if max_points is not None and len(items) > max_points and max_points >= 2:
+        if max_points is not None and len(items) > max_points >= 2:
             head_count = max_points - 1  # Keep at least the very last point
             omitted = len(items) - max_points
             items = (
@@ -334,31 +324,37 @@ def fl(p) -> tuple[float, float]:
 import ctypes
 from pathlib import Path
 
-GET_FIXTURE = "Get Fixture"
-GET_PART = "Get Part"
-PING_BRIDGE = "Ping Bridge"
+GET_PART        = "Get Part"
+GET_FIXTURE     = "Get Fixture"
+GET_CLAMPS      = "Get Clamps"
+GET_CUSTOM_REF  = "Get Custom Ref"
+PING_BRIDGE     = "Ping Bridge"
 
 class bridgeClient:
     """Thin ctypes wrapper around AlibreBridge.dll."""
 
-    def __init__(self, dll_path: Path):
-        self.dll_path = Path(dll_path)
+    def __init__(self, dllPath: Path):
+        self.dllPath = Path(dllPath)
         self._lib = None
         self.actions = [
-            (GET_FIXTURE, {"command": "extract_selection",
-                             "depth_tiers": False,}),
-            (GET_PART,    {"command": "extract_selection",
-                             "depth_tiers": False,}),
-            (PING_BRIDGE, {"command": "ping"}),
+            (GET_PART,       {"command": "extract_selection",
+                              "depth_tiers": False,}),
+            (GET_FIXTURE,    {"command": "extract_selection",
+                              "depth_tiers": False,}),
+            (GET_CLAMPS,     {"command": "extract_selection",
+                              "depth_tiers": False,}),
+            (GET_CUSTOM_REF, {"command": "edge_selection",
+                              "depth_tiers": False,}),
+            (PING_BRIDGE,    {"command": "ping"}),
         ]
 
         self._ensure_loaded()
 
     def _ensure_loaded(self):
         if self._lib is None:
-            if not self.dll_path.exists():
-                raise FileNotFoundError(f"DLL not found: {self.dll_path}")
-            lib = ctypes.CDLL(str(self.dll_path))
+            if not self.dllPath.exists():
+                raise FileNotFoundError(f"DLL not found: {self.dllPath}")
+            lib = ctypes.CDLL(str(self.dllPath))
             lib.RunAlibreCommand.argtypes = [ctypes.c_char_p]
             lib.RunAlibreCommand.restype = ctypes.c_void_p
             lib.FreeAlibreString.argtypes = [ctypes.c_void_p]
@@ -413,7 +409,7 @@ def callAlibreDLL(action):
     #     pass
     return retVal
 
-def jsonToInternal(jDict: dict[str, Any]) -> tuple[list[list[Line | Arc]], list[dict[str, Any]]]:
+def jsonToInternal(jDict: dict[str, Any], enaPoints=False) -> tuple[list[list[Line | Arc]], list[dict[str, Any]]]:
     seg: list[list[Line | Arc]] = []
     faces =  jDict["entities"]
 
@@ -437,30 +433,31 @@ def jsonToInternal(jDict: dict[str, Any]) -> tuple[list[list[Line | Arc]], list[
         print(jsonPretty(face, indent=2))
         stdout.flush()
 
-        face_label = face.get("ui_label", "")
-        plane_origin = face.get("plane", {}).get("origin", [0.0, 0.0, 0.0])
-        plane_normal = face.get("plane", {}).get("normal", [0.0, 0.0, 1.0])
+        # face_label = face.get("ui_label", "")
+        # plane_origin = face.get("plane", {}).get("origin", [0.0, 0.0, 0.0])
+        # plane_normal = face.get("plane", {}).get("normal", [0.0, 0.0, 1.0])
 
         print()
-        l: list[Line | Arc] = []
         for lNum, loop in enumerate(face.get("loops", [])):
-            loop_index = loop.get("loop_index", 0)
-            is_outer = loop.get("is_outer", False)
+            l: list[Line | Arc] = []
+            # loop_index = loop.get("loop_index", 0)
+            # is_outer = loop.get("is_outer", False)
 
             edgesChained = chain_loop(loop.get("edges"), tol=0.01)
 
             # Optional: Start a new contour / layer / loop in your internal structure
             # internal_loop = create_internal_loop(loop_index, is_outer)
-            pointList: list[Point] = []
-            currentLoop = faces[fNum]["loops"][lNum]
-            currentLoop["points"] = pointList
+            if enaPoints:
+                pointList: list[Point] = []
+                currentLoop = faces[fNum]["loops"][lNum]
+                currentLoop["points"] = pointList
             print("loop id", id(loop))
             for eNum, edge in enumerate(edgesChained):
                 n0 = lNum * 100 + eNum
                 edge_type = edge.get("type", "").upper()
                 edge_label = edge.get("ui_label", "")
-                depth_tiers = edge.get("depth_tiers", [])
-                max_depth_mm = max((t.get("max_depth_mm", 0.0) for t in depth_tiers), default=0.0)
+                # depth_tiers = edge.get("depth_tiers", [])
+                # max_depth_mm = max((t.get("max_depth_mm", 0.0) for t in depth_tiers), default=0.0)
 
                 if edge_type == "LINE":
                     p1 : Point = newPoint(edge["p1"][0:2])  # [x, y, z] in mm
@@ -474,7 +471,8 @@ def jsonToInternal(jDict: dict[str, Any]) -> tuple[list[list[Line | Arc]], list[
                     l.append(tmpLine)
                     tmpLine.prt()
                     # shapely
-                    pointList.append(p1)
+                    if enaPoints:
+                        pointList.append(p1)
 
                 elif edge_type == "ARC":
                     p1 = newPoint(edge["p1"][0:2])     # Start point [x, y, z] in mm
@@ -482,8 +480,8 @@ def jsonToInternal(jDict: dict[str, Any]) -> tuple[list[list[Line | Arc]], list[
                     pMid = newPoint(edge["p_mid"][0:2])     # mid point [x, y, z] in mm
                     center = newPoint(edge["c"][0:2])       # Arc center [x, y, z] in mm
                     radius = edge["radius"]  # Radius in mm
-                    normal = edge.get("normal", [0.0, 0.0, 1.0])
-                    is_reversed = edge.get("is_reversed", False)
+                    # normal = edge.get("normal", [0.0, 0.0, 1.0])
+                    # is_reversed = edge.get("is_reversed", False)
                     if lNum == 4:
                         pass
                     # add_internal_arc(center, radius, p1, p2, normal=normal, is_reversed=is_reversed,
@@ -510,13 +508,14 @@ def jsonToInternal(jDict: dict[str, Any]) -> tuple[list[list[Line | Arc]], list[
                             print(" " * 90, end="")
                             arc.prt()
                     # shapely
-                    arcSeg = arc_to_segments(p1, p2, center, radius)
-                    pointList.extend(arcSeg)
+                    if enaPoints:
+                        arcSeg = arc_to_segments(p1, p2, center, radius)
+                        pointList.extend(arcSeg)
 
                 elif edge_type == "CIRCLE":
                     center = edge["center"]  # Circle center [x, y, z] in mm
                     radius = edge["radius"]  # Radius in mm
-                    normal = edge.get("normal", [0.0, 0.0, 1.0])
+                    # normal = edge.get("normal", [0.0, 0.0, 1.0])
 
                     # add_internal_circle(center, radius, normal=normal,
                     #                     is_outer=is_outer, max_depth=max_depth_mm)
@@ -529,12 +528,13 @@ def jsonToInternal(jDict: dict[str, Any]) -> tuple[list[list[Line | Arc]], list[
                             a = Arc(c, radius, p0, p1, i=n0, e=edge_label, direction=CCW)
                             l.append(a)
                             a.prt()
-                            arcSeg = arc_to_segments(p0, p1, c, radius)
-                            pointList.extend(arcSeg)
+                            if enaPoints:
+                                arcSeg = arc_to_segments(p0, p1, c, radius)
+                                pointList.extend(arcSeg)
                     except Exception as e:
                         print(e)
 
-            if len(pointList) > 0:
+            if enaPoints and len(pointList) > 0:
                 loopList.append(faces[fNum]["loops"][lNum])
             print("\ncheck orientation of loop")
             last = l[-1]
@@ -556,38 +556,8 @@ def jsonToInternal(jDict: dict[str, Any]) -> tuple[list[list[Line | Arc]], list[
                 segment.prt()
                 prev0 = p0
                 prev1 = p1
-                # if oPrev is not None:
-                #     if o != oPrev:
-                #         print("orientation error")
-                # oPrev = o
             print()
-
-            # if not is_outer:
-            #     pointList = []
-            #     for segment in l:
-            #         segment.prt()
-            #         stdout.flush()
-            #         if isinstance(segment, Line):
-            #             line = segment
-            #             pointList.append(line.p0)
-            #         elif isinstance(segment, Arc):
-            #             arc = segment
-            #             tmp = arc_to_segments(arc.p0, arc.p1, arc.c, arc.r)
-            #             # tmp = arcToSegments(arc.p0, arc.p1,
-            #             #                     arc.c, arc.r, arc.dir == CCW,
-            #             #                     start_angle=radians(arc.a0),
-            #             #                     end_angle=radians(arc.a1))
-            #             print(tmp)
-            #             stdout.flush()
-            #             pointList.extend(tmp)
-            #     print(pointList)
-
             seg.append(l)
-
-            l = []
-        # for x in l:
-        #     x.prt()
-
     return seg, loopList
 
 def camTest(loopList, fig: plt.Figure):
@@ -603,11 +573,11 @@ def camTest(loopList, fig: plt.Figure):
         if True:
             # Assuming `pocket_points` is your List[Point] outer boundary from Alibre Design
             # and `island_points_list` is an optional List[List[Point]] for interior bosses (or None)
-            tool_radius = 1  # e.g., 6mm endmill -> 3.0mm radius
-            stock_allowance = 0.2  # Radial stock left on walls for the finish pass
-            stepover = 1  # Radial engagement per slice (20% of 6mm tool diameter)
-            cut_mode = "climb"  # Use "climb" for micro-lift returns or "zigzag" for continuous back-and-forth
-            min_spiral_radius = 4.8  # Minimum open radius (as a multiple of stepover) to seed a circular spiral
+            # tool_radius = 1  # e.g., 6mm endmill -> 3.0mm radius
+            # stock_allowance = 0.2  # Radial stock left on walls for the finish pass
+            # stepover = 1  # Radial engagement per slice (20% of 6mm tool diameter)
+            # cut_mode = "climb"  # Use "climb" for micro-lift returns or "zigzag" for continuous back-and-forth
+            # min_spiral_radius = 4.8  # Minimum open radius (as a multiple of stepover) to seed a circular spiral
 
             # 1. Plan the multi-spiral and linked corner/channel peeling paths
             # sPList = [ShapelyPoint(p.x, p.y) for p in pocketLoop["points"]]
@@ -657,7 +627,7 @@ def sortPockets(loopList):
         items.append((poly.area, poly, loop))
 
     items.sort(key=lambda x: x[0], reverse=True)
-    partOutline = items.pop(0)
+    # partOutline = items.pop(0)
     pockets = []
     while items:
         _, pocketPoly, loop = items.pop(0)
