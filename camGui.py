@@ -10,12 +10,13 @@ import matplotlib.pyplot as plt
 import plotly.graph_objects as go  # type: ignore[import-untyped]
 import tkinter as tk
 
-from AlibreJson import (GET_FIXTURE, GET_PART, PING_BRIDGE,
+from AlibreJson import (GET_PART, GET_FIXTURE, GET_CLAMPS, GET_CUSTOM_REF, PING_BRIDGE,
                         callAlibreDLL, camTest, jsonToInternal, setup,
                         jsonPretty, format_points_only)
 from dataclasses import dataclass, field
-from geometry import Arc, Line # , Point
+from geometry import Arc, Line, Point
 from json import JSONDecodeError
+from math import hypot
 from nicegui import events, run, ui
 from pathlib import Path
 from tkinter import filedialog
@@ -23,7 +24,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from points import addPoints
 
-
+MIN_D = .0001
 # from typing import reveal_type
 
 # ==============================================================================
@@ -63,10 +64,6 @@ class RefOrigin:
     LOWER_RIGHT = "Lower Right"
     CENTER      = "Center"
     CUSTOM      = "Custom"
-
-# New Alibre Action Constants
-GET_CLAMPS = "Get Clamps"
-GET_CUSTOM_REF = "Get Custom Reference Position"
 
 # ==============================================================================
 # SCHEMA / TEMPLATE DEFINITIONS
@@ -563,7 +560,7 @@ def get_setup_reference_point(
     """Determines the (X, Y) origin point based on reference bounds, part bounds, or custom point."""
     # 1. When None is selected, do not shift any coordinates
     if parent.ref_origin == RefOrigin.NONE:
-        return (0.0, 0.0)
+        return 0.0, 0.0
 
     # 2. Custom Point override    
     if parent.ref_origin == RefOrigin.CUSTOM:
@@ -1573,9 +1570,10 @@ def main_page() -> None:
         elif isinstance(jsonData, (dict, list)):
             cad_data = resp
         # +++
+        p = state.active_parent
         if action == GET_PART:
             if cad_data:
-                # target_parent = state.active_parent
+                # target_parent = p
 
                 # ==============================================================
                 # >>> INITIAL ROTATION CHECK <<<
@@ -1583,12 +1581,12 @@ def main_page() -> None:
                 #     cad_data = my_rotate_json(cad_data, target_parent.rotation_deg)
                 # ==============================================================
 
-                attach_cad_face_to_parent(state.active_parent, cad_data, part_name)
-                seg_count = len(state.active_parent.segments)
+                attach_cad_face_to_parent(p, cad_data, part_name)
+                seg_count = len(p.segments)
                 state.status_message = (
                     f"Alibre: Loaded {seg_count} segments across "
-                    f"{state.active_parent.outer_loop_count} outer / "
-                    f"{state.active_parent.island_loop_count} island loops."
+                    f"{p.outer_loop_count} outer / "
+                    f"{p.island_loop_count} island loops."
                 )
             else:
                 state.load_mock_cad_face()
@@ -1596,39 +1594,67 @@ def main_page() -> None:
 
         elif action == GET_FIXTURE:
             if cad_data:
-                add_cad_to_fixture_child(state.active_parent, cad_data, part_name)
+                add_cad_to_fixture_child(p, cad_data, part_name)
             else:
                 # Load static or vise fixture boundaries into fixtures list
                 vise_poly = [(0.0, -15.0), (100.0, -15.0), (100.0, 0.0), (0.0, 0.0)]
-                state.active_parent.fixture_child.fixtures = [vise_poly]
+                p.fixture_child.fixtures = [vise_poly]
                 state.status_message = "Alibre: Fixture geometry loaded."
 
         elif action == GET_CLAMPS:
             if cad_data:
-                add_clamps_to_fixture_child(state.active_parent, cad_data)
-                count = len(state.active_parent.fixture_child.clamps)
-                z_max = state.active_parent.fixture_child.clamp_z_max
+                add_clamps_to_fixture_child(p, cad_data)
+                count = len(p.fixture_child.clamps)
+                z_max = p.fixture_child.clamp_z_max
                 state.status_message = f"Alibre: Loaded {count} clamp(s) [Max Z={z_max:.2f}]."
             else:
                 # Dedicated action to populate clamps list
                 clamp_poly = [(68.0, 52.0), (75.5, 52.0), (75.5, 65.0), (68.0, 65.0)]
-                state.active_parent.fixture_child.clamps = [clamp_poly]
+                p.fixture_child.clamps = [clamp_poly]
                 state.status_message = "Alibre: 1 Clamp polygon loaded."
 
         elif action == GET_CUSTOM_REF:
             if cad_data:
-                pass
+                lines : list = []
+                center: Point | None = None
+                ref: Point | None = None
+                for val in cad_data["entities"]:
+                    t = val["type"]
+                    if  t == "LINE":
+                        p0 = val["p1"][0:2]
+                        p1 = val["p2"][0:2]
+                        if p0[0] - p1[0] < MIN_D and p0[1] - p1[1] < MIN_D:
+                            ref = Point(p0[0], p0[1])
+                            break
+                        lines.append((Line(p0, p1)))
+                    elif t == "CIRCLE":
+                        center = Point(val["center"][0], val["center"][1])
+                if len(lines) == 2:
+                    l0 = lines[0]
+                    l1 = lines[1]
+                    if hypot(l0.p0.x - l1.p1.x, l0.p0.y - l1.p1.y) < MIN_D:
+                        ref = l0.p0
+                    elif hypot(l1.p0.x - l0.p1.x, l1.p0.y - l0.p1.y) < MIN_D:
+                        ref = l1.p1
+                elif center is not None:
+                    ref = center
+                if ref is not None:
+                    p.custom_ref_pt = (ref.x, ref.y)
+                    p.ref_origin = RefOrigin.CUSTOM
+                    p.custom_ref_pt = (round(float(ref.x), 3), round(float(ref.y), 3))
+                    derive_parent_geometry(p)
+                    state.status_message = f"Alibre: Reference point ({ref.x:.2f}, {ref.x:.2f}) set."
+                else:
+                    state.status_message = "Alibre: Reference point not found."
             else:
                 # Query custom reference origin from selected vertex/point in Alibre
                 ref_x, ref_y = resp.get("x", 0.0), resp.get("y", 0.0)
-                state.active_parent.ref_origin = RefOrigin.CUSTOM
-                state.active_parent.custom_ref_pt = (round(float(ref_x), 3), round(float(ref_y), 3))
+                p.ref_origin = RefOrigin.CUSTOM
+                p.custom_ref_pt = (round(float(ref_x), 3), round(float(ref_y), 3))
                 state.status_message = f"Alibre: Set custom reference position to ({ref_x:.2f}, {ref_y:.2f})."
 
         elif action == PING_BRIDGE:
-            state.status_message = (
-                f"Alibre Bridge: {resp if resp else 'Pong (Connected)'}."
-            )
+            state.status_message = (f"Alibre Bridge: {resp if resp else 'Pong (Connected)'}.")
 
         status_label.text = state.status_message
         ui.notify(state.status_message, color="positive", position="top-right")
