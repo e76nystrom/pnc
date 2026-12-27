@@ -48,6 +48,12 @@ enum class DatumMode
  WorldOrigin
 };
 
+using clk = std::chrono::steady_clock;
+auto ms = [](auto a, auto b)
+{
+ return std::chrono::duration<double, std::milli>(b - a).count();
+};
+
 #include <regex>
 
 std::string PrettyPrintCompactCoords(const json& j)
@@ -78,7 +84,7 @@ namespace
     first = false;
     out += json(k).dump() + ": " + FormatInlineJson(v);
    }
-   out += "}";
+   out.append("}");
    return out;
   }
   if (val.is_array())
@@ -90,7 +96,7 @@ namespace
     if (i > 0) out += ", ";
     out += FormatInlineJson(val[i]);
    }
-   out += "]";
+   out.append("]");
    return out;
   }
   return val.dump();
@@ -178,7 +184,7 @@ std::string PrettyPrintJsonPacked(
      }
      std::string arrHeader = childPad + keyPrefix + "[";
      std::string arrBody = FormatArrayElements(v, maxLen, indent, level + 2);
-     std::string combined = arrHeader + "\n" + arrBody;
+     std::string combined = arrHeader.append("\n") + arrBody;
      lines.push_back(AttachClosing(combined, isLast ? " ]" : " ],", maxLen, childPad));
     }
    }
@@ -209,7 +215,7 @@ std::string PrettyPrintJsonPacked(
        isFirstLine = false;
       }
       std::string nested = PrettyPrintJsonPacked(v, maxLen, indent, level + 1, false);
-      lines.push_back(childPad + keyPrefix + nested + (isLast ? "" : ","));
+      lines.push_back(childPad + keyPrefix.append(nested) + (isLast ? "" : ","));
      }
     }
    }
@@ -533,6 +539,279 @@ struct PlaneProjector2D
 
 //PlaneProjector2D plane2D;
 
+#include <cstdint>
+#include <stdexcept>
+// #include <string>
+#include <string_view>
+// #include <unordered_map>
+
+uint64_t HashKey64(std::string_view text)
+{
+ uint64_t h = 14695981039346656037ULL; // FNV-1a 64-bit offset basis
+ for (unsigned char c : text)
+ {
+  h ^= c;
+  h *= 1099511628211ULL;            // FNV-1a 64-bit prime
+ }
+ return h;
+}
+
+uint64_t InternKey(
+ std::string_view entityType, // "face", "edge", or "vertex"
+ std::string_view rawKey,
+ std::unordered_map<uint64_t, std::string>& rawById)
+{
+ if (rawKey.empty())
+  throw std::runtime_error(std::string("Empty ") + std::string(entityType) + " key");
+
+ std::string tagged;
+ tagged.reserve(entityType.size() + 1 + rawKey.size());
+ tagged.append(entityType);
+ tagged.push_back(':');
+ tagged.append(rawKey);
+
+ uint64_t id = HashKey64(tagged);
+ auto it = rawById.find(id);
+ if (it != rawById.end())
+ {
+  if (it->second != tagged)
+  {
+   throw std::runtime_error(
+    "Key hash collision on " + std::string(entityType) +
+    ": '" + tagged + "' vs '" + it->second + "'");
+  }
+  return id;
+ }
+
+ rawById[id] = std::move(tagged);
+ return id;
+}
+
+struct LoopInfo
+{
+ bool isOuter = false;
+ std::vector<unsigned int> edgeIds;
+};
+
+struct FaceInfo
+{
+ unsigned int id = 0;
+ std::string label;
+ bool isPlane = false;
+ Vec3 normal = { 0.0, 0.0, 0.0 };
+ Vec3 rootPointCm = { 0.0, 0.0, 0.0 };
+ // double depthMm = 0.0;          // CalcDepthMm(plane->RootPoint, topOriginCm, topNormal)
+ // double minDepthMm = 0.0;       // filled once from vertices/edges
+ // double maxDepthMm = 0.0;
+ std::vector<LoopInfo> loops;
+ std::vector<unsigned int> edgeIds;
+};
+
+struct VertexInfo
+{
+ uint64_t id = 0;
+ std::string label;
+ Vec3 posCm = { 0.0, 0.0, 0.0 };
+};
+
+struct EdgeInfo
+{
+ uint64_t id = 0;
+ std::string label;
+ uint64_t startVertId = 0;          // 0 when missing (e.g. vertexless circle seam)
+ uint64_t endVertId = 0;
+ bool isSenseReversed = false;
+ std::vector<uint64_t> faceIds;     // replaces edgeToFaces if you prefer one lookup
+};
+
+struct Snapshot
+{
+ std::unordered_map<uint64_t, FaceInfo> faces;
+ std::unordered_map<uint64_t, EdgeInfo> edges;
+ std::unordered_map<uint64_t, VertexInfo> vertices;
+};
+
+// #include <comutil.h>
+//
+// std::string BstrToUtf8(const BSTR bstr)
+// {
+//  if (bstr == nullptr)
+//   return {};
+//
+//  const UINT wlen = SysStringLen(bstr);
+//  if (wlen == 0)
+//   return {};
+//
+//  const int byteCount = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
+// 					   bstr, static_cast<int>(wlen),
+// 					   nullptr, 0, nullptr, nullptr);
+//  if (byteCount <= 0)
+//   throw std::runtime_error("Invalid UTF-16 in CAD entity key");
+//
+//  std::string out;
+//  const int written = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, bstr, static_cast<int>(wlen),
+// 					 out.data(), byteCount, nullptr, nullptr);
+//  if (written != byteCount)
+//   throw std::runtime_error("Failed to convert CAD entity key to UTF-8");
+//
+//  return out;
+// }
+//
+// std::string BstrToUtf8(_bstr_t& bstr)
+// {
+//  return BstrToUtf8(bstr.GetBSTR());
+// }
+
+std::string SafeArrayKeyToBytes(SAFEARRAY* psa)
+{
+ if (psa == nullptr)
+  return {};
+
+ if (SafeArrayGetDim(psa) != 1)
+ {
+  SafeArrayDestroy(psa);
+  throw std::runtime_error("Expected 1D SAFEARRAY for CAD entity key");
+ }
+
+ LONG lbound = 0;
+ LONG ubound = -1;
+ if (FAILED(SafeArrayGetLBound(psa, 1, &lbound)) ||
+     FAILED(SafeArrayGetUBound(psa, 1, &ubound)))
+ {
+  SafeArrayDestroy(psa);
+  throw std::runtime_error("Failed to read SAFEARRAY bounds");
+ }
+
+ const UINT elemSize = SafeArrayGetElemsize(psa);
+ const LONG count = (ubound >= lbound) ? (ubound - lbound + 1) : 0;
+ const size_t totalBytes = static_cast<size_t>(count) * elemSize;
+
+ std::string out;
+ if (totalBytes > 0)
+ {
+  void* data = nullptr;
+  if (FAILED(SafeArrayAccessData(psa, &data)))
+  {
+   SafeArrayDestroy(psa);
+   throw std::runtime_error("Failed to lock SAFEARRAY key");
+  }
+  out.resize(totalBytes);
+  std::memcpy(out.data(), data, totalBytes);
+  SafeArrayUnaccessData(psa);
+ }
+
+ SafeArrayDestroy(psa);
+ return out;
+}
+
+Snapshot BuildSnapshot(const IADFacesPtr& faces, const IADEdgesPtr& edges, const IADVerticesPtr& verts)
+{
+    Snapshot snap;
+    char buf[32];
+
+    std::unordered_map<uint64_t, std::string> faceRawById;
+    std::unordered_map<uint64_t, std::string> edgeRawById;
+    std::unordered_map<uint64_t, std::string> vertRawById;
+
+    const long vCount = verts->Count;
+    const long eCount = edges->Count;
+    const long fCount = faces->Count;
+
+    snap.vertices.reserve(static_cast<size_t>(vCount));
+    snap.edges.reserve(static_cast<size_t>(eCount));
+    snap.faces.reserve(static_cast<size_t>(fCount));
+
+    // 1. Vertices ("Vertex<1>" .. "Vertex<N>")
+    auto t0 = clk::now();
+    for (long i = 0; i < vCount; ++i)
+    {
+        IADVertexPtr v = verts->GetItem(i);
+        uint64_t vid = InternKey("vertex", SafeArrayKeyToBytes(v->Key), vertRawById);
+        sprintf_s(buf, "Vertex<%ld>", i + 1);
+
+        IADPointPtr p = v->Point;
+        VertexInfo& vinfo = snap.vertices[vid];
+        vinfo.id = vid;
+        vinfo.label = buf;
+        vinfo.posCm = { p->X, p->Y, p->Z };
+    }
+    printf("*** vertex cache %.0f\n", ms(t0, clk::now()));
+
+    // 2. Edges ("Edge<1>" .. "Edge<N>")
+    auto t1 = clk::now();
+    for (long i = 0; i < eCount; ++i)
+    {
+        IADEdgePtr e = edges->GetItem(i);
+        uint64_t eid = InternKey("edge", SafeArrayKeyToBytes(e->Key), edgeRawById);
+        sprintf_s(buf, "Edge<%ld>", i + 1);
+
+        EdgeInfo& einfo = snap.edges[eid];
+        einfo.id = eid;
+        einfo.label = buf;
+        einfo.isSenseReversed = (e->IsSenseReversed == VARIANT_TRUE);
+
+        if (IADVertexPtr sv = e->StartVertex)
+            einfo.startVertId = InternKey("vertex", SafeArrayKeyToBytes(sv->Key), vertRawById);
+        if (IADVertexPtr ev = e->EndVertex)
+            einfo.endVertId = InternKey("vertex", SafeArrayKeyToBytes(ev->Key), vertRawById);
+    }
+    printf("*** edge cache %.0f\n", ms(t1, clk::now()));
+
+    // 3. Faces ("Face<1>" .. "Face<N>") + loop/adjacency links
+    auto t2 = clk::now();
+    for (long i = 0; i < fCount; ++i)
+    {
+        IADFacePtr f = faces->GetItem(i);
+        uint64_t fid = InternKey("face", SafeArrayKeyToBytes(f->Key), faceRawById);
+        sprintf_s(buf, "Face<%ld>", i + 1);
+
+        FaceInfo& finfo = snap.faces[fid];
+        finfo.id = fid;
+        finfo.label = buf;
+
+        if (IADPlanePtr pln = f->Geometry)
+        {
+            IADVectorPtr n = pln->Normal;
+            IADPointPtr rp = pln->RootPoint;
+            finfo.isPlane = true;
+            finfo.normal = { n->X, n->Y, n->Z };
+            finfo.rootPointCm = { rp->X, rp->Y, rp->Z };
+        }
+
+        IADLoopsPtr fLoops = f->Loops;
+        const long loopCount = fLoops->Count;
+        for (long li = 0; li < loopCount; ++li)
+        {
+            IADLoopPtr lp = fLoops->GetItem(li);
+            LoopInfo linfo;
+            linfo.isOuter = (lp->IsOuter == VARIANT_TRUE);
+
+            IADEdgesPtr lEdges = lp->Edges;
+            const long edgeCount = lEdges->Count;
+            for (long ei = 0; ei < edgeCount; ++ei)
+            {
+                IADEdgePtr ed = lEdges->GetItem(ei);
+                uint64_t eid = InternKey("edge", SafeArrayKeyToBytes(ed->Key), edgeRawById);
+
+                linfo.edgeIds.push_back(eid);
+                finfo.edgeIds.push_back(eid);
+
+                auto eit = snap.edges.find(eid);
+                if (eit != snap.edges.end())
+                {
+                    auto& fids = eit->second.faceIds;
+                    if (std::find(fids.begin(), fids.end(), fid) == fids.end())
+                        fids.push_back(fid);
+                }
+            }
+            finfo.loops.push_back(std::move(linfo));
+        }
+    }
+    printf("*** face cache %.0f\n", ms(t2, clk::now()));
+
+    return snap;
+}
+
 unsigned int KeyToShortId(SAFEARRAY *psa);
 
 struct PartLabelCache
@@ -608,8 +887,10 @@ struct PartLabelCache
    labels.clear();
    labels.reserve((fCount + eCount + vCount));
 
-   char buf[32];
+   // BuildSnapshot(faces,edges,verts);
 
+   char buf[32];
+   auto t0 = clk::now();
    // 1. Index all Faces ("Face<1>" .. "Face<N>")
    for (long i = 0; i < fCount; ++i)
    {
@@ -637,6 +918,7 @@ struct PartLabelCache
    printf("[Topology Indexed] %s: %ld Face(s), %ld Edge(s), %ld Vertex(es)\n",
           partName.c_str(), fCount, eCount, vCount);
 
+   printf("*** label cache %.0f\n", ms(t0, clk::now()));
    return true;
   }
 
@@ -921,7 +1203,6 @@ json ExtractWallDepthTiers(const IADFacePtr& startEdgeFace,
       if (visitedFaces.count(ledgeId) > 0)
        continue;
 
-#if 1
       if (IADPlanePtr ledgePln = candidateLedge->Geometry)
       {
        IADVectorPtr ln = ledgePln->Normal;
@@ -929,7 +1210,13 @@ json ExtractWallDepthTiers(const IADFacePtr& startEdgeFace,
        // Accept any parallel horizontal shelf/floor (+1.0 or -1.0);
        // upward climbs from the part bottom are blocked by (wallMaxDepth <= currentMaxDepth + 0.01)
        if (std::abs(ledgeNorm.Dot(topNormal)) > 0.999)
+       //if (ledgeNorm.Dot(topNormal) > 0.999)
        {
+        IADPointPtr lp = ledgePln->RootPoint;
+        double shelfDepthMm = CalcDepthMm(lp, topOriginCm, topNormal);
+        if (shelfDepthMm <= maxDepth + 0.01)
+         continue;
+
         visitedFaces.insert(ledgeId);
 
         IADLoopsPtr shelfLoops = candidateLedge->Loops;
@@ -955,79 +1242,6 @@ json ExtractWallDepthTiers(const IADFacePtr& startEdgeFace,
        }
       }
 
-#endif
-#if 0
-      // Check if candidateLedge is a horizontal floor/ledge facing +topNormal
-      if (IADPlanePtr adjPlane = candidateLedge->Geometry)
-      {
-       Vec3 adjNorm = { adjPlane->Normal->X, adjPlane->Normal->Y, adjPlane->Normal->Z };
-       // Positive dot product (+1.0) = upward shelf/counterbore floor; negative (-1.0) = part bottom
-       auto dp = adjNorm.Dot(topNormal);
-       //printf("dot product %lf\n", dp);
-       fflush(stdout);
-       if (dp > 0.999)
-       {
-        visitedFaces.insert(KeyToShortId(candidateLedge->Key));
-
-        IADLoopsPtr shelfLoops = candidateLedge->Loops;
-        for (long sl = 0; sl < shelfLoops->Count; ++sl)
-        {
-         IADLoopPtr sLoop = shelfLoops->GetItem(sl);
-         if (sLoop->IsOuter == VARIANT_TRUE)
-          continue; // Never jump to outer perimeter
-
-         IADEdgesPtr innerEdges = sLoop->Edges;
-         for (long ie = 0; ie < innerEdges->Count; ++ie)
-         {
-          IADEdgePtr innerHoleEdge = innerEdges->GetItem(ie);
-          json deeperTiers = ExtractWallDepthTiers(candidateLedge,
-                                                   innerHoleEdge,
-                                                   topOriginCm,
-                                                   topNormal,
-                                                   lCache,
-                                                   visitedFaces,
-                                                   tier + 1,
-                                                   maxDepth);
-
-          for (const auto& t : deeperTiers)
-          {
-           tiers.push_back(t);
-          }
-         }
-        }
-       }
-      }
-#endif
-#if 0
-      if (IADPlanePtr ledgePln = candidateLedge->Geometry)
-      {
-       IADVectorPtr ln = ledgePln->Normal;
-       Vec3 ledgeNorm = { ln->X, ln->Y, ln->Z };
-       if (ledgeNorm.Dot(topNormal) > 0.99)
-       {
-        visitedFaces.insert(ledgeId);
-        // Inspect any inner loops on this ledge (e.g., pilot hole inside a counterbore)
-        IADLoopsPtr ledgeLoops = candidateLedge->Loops;
-        for (long ll = 0; ll < ledgeLoops->Count; ++ll)
-        {
-         IADLoopPtr innerLedgeLoop = ledgeLoops->GetItem(ll);
-         if (innerLedgeLoop->IsOuter != VARIANT_TRUE && innerLedgeLoop->Edges->Count > 0)
-         {
-          json subTiers = ExtractWallDepthTiers(candidateLedge,
-                                                innerLedgeLoop->Edges->GetItem(0),
-                                                topOriginCm,
-                                                topNormal,
-                                                lCache,
-                                                visitedFaces,
-                                                tier + 1,
-                                                maxDepth);
-          for (const auto& st : subTiers)
-           tiers.push_back(st);
-         }
-        }
-       }
-      }
-#endif
      }
     }
    }
@@ -1062,7 +1276,6 @@ void PrintEdgeInfo(int index, const IADEdgePtr& edge, const PartLabelCache& labe
  unsigned int keyHash = KeyToShortId(edge->Key);
 
  bool isRev = (edge->IsSenseReversed == VARIANT_TRUE);
-
 
  IADCurvePtr curve = edge->Geometry;
  ADGeometryType cType = curve->CurveType;
@@ -1144,7 +1357,8 @@ void PrintSelectionDetails(const IObjectCollectorPtr& selection,
                            const std::unordered_map<unsigned int,
                            std::string>& uiLabels)
 #else
- void PrintSelectionDetails(const IADSessionPtr& session, const PartLabelCache& labelCache)
+ void PrintSelectionDetails(const IADSessionPtr& session, const PartLabelCache& labelCache,
+                            bool enaDepthTiers=false)
 #endif
 {
 #if 1
@@ -1161,8 +1375,8 @@ void PrintSelectionDetails(const IObjectCollectorPtr& selection,
 #if 0
   IADTargetProxyPtr proxy = selection->GetItem(_variant_t(i));
 #else
-  IDispatchPtr selectedItem = selection->GetItem(i);
-  IADTargetProxyPtr proxy = selectedItem;
+  // IDispatchPtr selectedItem = selection->GetItem(i);
+  // IADTargetProxyPtr proxy = selectedItem;
 
   // IDispatchPtr rawEntity = selectedItem;
   IADTransformationPtr worldXform = nullptr;
@@ -1191,17 +1405,23 @@ void PrintSelectionDetails(const IObjectCollectorPtr& selection,
    labelCache.UpdateIfNeeded(session);
   }
 #endif
-
 #endif
-  if (IDispatchPtr target = proxy->Target; target != nullptr)
+  IDispatchPtr selectedItem = selection->GetItem(_variant_t(i));
+  IADTargetProxyPtr proxy = selectedItem; // QueryInterface
+
+  IDispatchPtr target = (proxy != nullptr) ? proxy->Target : selectedItem;
+
+  if (target != nullptr)
   {
    if (IADFacePtr face = target; face != nullptr)
    {
-    unsigned int keyHash = KeyToShortId(face->Key);
+    // unsigned int keyHash = KeyToShortId(face->Key);
     IADLoopsPtr loops = face->Loops;
 
+
+    std::string keyStr = KeyToString(face->Key);
     printf("\n[Item %ld] FACE Key=%s Total Loops=%ld\n",
-           i + 1, (const char *) face->Key, loops->Count);
+           i + 1, keyStr.c_str(), loops->Count);
 
     // json faceObj;
     // faceObj["type"] = "FACE";
@@ -1232,6 +1452,7 @@ void PrintSelectionDetails(const IObjectCollectorPtr& selection,
     //entities.push_back(faceObj);
     // printf("faceObj" JSON_NL "%s\n", faceObj.dump(JSON_DUMP).c_str());
 
+    auto t0 = clk::now();
     for (long l = 0; l < loops->Count; ++l)
     {
      IADLoopPtr loop = loops->GetItem(l);
@@ -1244,18 +1465,26 @@ void PrintSelectionDetails(const IObjectCollectorPtr& selection,
      printf("\n  Loop %ld (%s) - %ld edge(s):\n", l + 1, loopKind, edges->Count);
      for (long e = 0; e < edges->Count; ++e)
      {
+      auto t1 = clk::now();
       IADEdgePtr edge = edges->GetItem(e);
       PrintEdgeInfo(e + 1, edge, labelCache);
+      printf("*** edge info %.0f\n", ms(t1, clk::now()));
 
-      IADPlanePtr topPln = face->Geometry;
-      IADPointPtr root = topPln->RootPoint;
-      Vec3 faceOriginCm = {RoundMm(root->X), RoundMm(root->Y), RoundMm(root->Z)};
-      IADVectorPtr topN = topPln->Normal;
-      Vec3 topNormal = { topN->X, topN->Y, topN->Z };
+      json depthTiers = json::array();
+      if (enaDepthTiers)
+      {
+       IADPlanePtr topPln = face->Geometry;
+       IADPointPtr root = topPln->RootPoint;
+       Vec3 faceOriginCm = {RoundMm(root->X), RoundMm(root->Y), RoundMm(root->Z)};
+       IADVectorPtr topN = topPln->Normal;
+       Vec3 topNormal = { topN->X, topN->Y, topN->Z };
 
+       auto t2 = clk::now();
+       depthTiers = ExtractWallDepthTiers(face, edge, faceOriginCm, topNormal,
+                                               labelCache, visitedFaces);
+       printf("*** depth tiers %.0f\n", ms(t2, clk::now()));
+      }
 
-      json depthTiers = ExtractWallDepthTiers(face, edge, faceOriginCm, topNormal,
-                                              labelCache, visitedFaces);
       json edgeJson;
       if (!depthTiers.empty())
       {
@@ -1263,6 +1492,7 @@ void PrintSelectionDetails(const IObjectCollectorPtr& selection,
       }
      }
     }
+    printf(" loop time %f", ms(t0, clk::now()) );
    }
    else if (IADEdgePtr edge = target; edge != nullptr)
    {
@@ -1273,33 +1503,36 @@ void PrintSelectionDetails(const IObjectCollectorPtr& selection,
    else if (IADVertexPtr vert = target; vert != nullptr)
    {
     IADPointPtr pt = vert->Point;
+    std::string keyStr = KeyToString(vert->Key);
     printf("\n[Item %ld] VERTEX Key=%s XYZ=(%7.2f, %7.2f, %7.2f) mm\n",
-           i + 1, (const char *) vert->Key, pt->X * 10.0, pt->Y * 10.0, pt->Z * 10.0);
+           i + 1, keyStr.c_str(), pt->X * 10.0, pt->Y * 10.0, pt->Z * 10.0);
    }
    else
    {
     printf("\n[Item %ld] OTHER OBJECT\n", i + 1);
    }
   }
-  else if (IADEdgePtr edge = target)
-  {
-   unsigned int shortId = KeyToShortId(edge->Key);
-   const char* uiName =  labelCache.GetLabel(shortId);
-   printf("\n[Item %ld] EDGE | %-9s [%08X]\n", i + 1, uiName, shortId);
-   PrintEdgeInfo(1, edge, labelCache);
-  }
-  else if (IADVertexPtr vert = target)
-  {
-   unsigned int shortId = KeyToShortId(vert->Key);
-   IADPointPtr pt = vert->Point;
-
-   printf("\n[Item %ld] VERTEX | [%08X] | XYZ=(%.3f, %.3f, %.3f) mm\n",
-          i + 1, shortId, pt->X * 10.0, pt->Y * 10.0, pt->Z * 10.0);
-  }
-  else
-  {
-   printf("\n[Item %ld] OTHER OBJECT\n", i + 1);
-  }
+  // else if (IADEdgePtr edge = targetEntity)
+  // {
+  //  unsigned int shortId = KeyToShortId(edge->Key);
+  //  const char* uiName =  labelCache.GetLabel(shortId);
+  //  printf("\n[Item %ld] EDGE | %-9s [%08X]\n", i + 1, uiName, shortId);
+  //  auto t1 = clk::now();
+  //  PrintEdgeInfo(1, edge, labelCache);
+  //  printf("*** edge time %f\n", ms(t1, clk::now()));
+  // }
+  // else if (IADVertexPtr vert = targetEntity)
+  // {
+  //  unsigned int shortId = KeyToShortId(vert->Key);
+  //  IADPointPtr pt = vert->Point;
+  //
+  //  printf("\n[Item %ld] VERTEX | [%08X] | XYZ=(%.3f, %.3f, %.3f) mm\n",
+  //         i + 1, shortId, pt->X * 10.0, pt->Y * 10.0, pt->Z * 10.0);
+  // }
+  // else
+  // {
+  //  printf("\n[Item %ld] OTHER OBJECT\n", i + 1);
+  // }
  }
 }
 
@@ -1453,7 +1686,7 @@ json AddEdgeInfo(const IADEdgePtr& edge, const Mat4x4& xForm, PartLabelCache& lC
   constexpr double TWO_PI = 6.28318530717958647692;
   // bool isRev = (edge->IsSenseReversed == VARIANT_TRUE);
 
-  double midParam = 0.0;
+  double midParam;
   if (!isRev)
   {
    // Edge runs forward (increasing parameter t from t1 to t2)
@@ -1498,9 +1731,11 @@ json AddEdgeInfo(const IADEdgePtr& edge, const Mat4x4& xForm, PartLabelCache& lC
  return nullptr;
 }
 
-json BuildSelectionJson(const IADSessionPtr& session, PartLabelCache lCache)
+json BuildSelectionJson(const IADSessionPtr& session, PartLabelCache& lCache,
+                        bool enaDepthTiers=false)
 {
  auto selection = session->SelectedObjects;
+ std::string currentName = (const char*)session->Name;
  long count = selection->Count;
 
  json resp = json::array();
@@ -1539,7 +1774,8 @@ json BuildSelectionJson(const IADSessionPtr& session, PartLabelCache lCache)
    lCache.UpdateIfNeeded(session);
   }
 
-  if (IDispatchPtr target = proxy->Target; target != nullptr)
+  IDispatchPtr target = (proxy != nullptr) ? proxy->Target : selectedItem;
+  if (target != nullptr)
   {
    if (IADFacePtr face = target; face != nullptr)
    {
@@ -1610,21 +1846,25 @@ json BuildSelectionJson(const IADSessionPtr& session, PartLabelCache lCache)
        // printf("ExtractWallDepthTiers\n");
        // fflush(stdout);
 
-       IADPlanePtr topPln = face->Geometry;
-       IADPointPtr root = topPln->RootPoint;
-       Vec3 faceOriginCm = {RoundMm(root->X), RoundMm(root->Y), RoundMm(root->Z)};
-       IADVectorPtr topN = topPln->Normal;
-       Vec3 topNormal = { topN->X, topN->Y, topN->Z };
+       json depthTiers = json::array();
+       if (enaDepthTiers)
+       {
+        IADPlanePtr topPln = face->Geometry;
+        IADPointPtr root = topPln->RootPoint;
+        Vec3 faceOriginCm = {RoundMm(root->X), RoundMm(root->Y), RoundMm(root->Z)};
+        IADVectorPtr topN = topPln->Normal;
+        Vec3 topNormal = { topN->X, topN->Y, topN->Z };
 
-       json depthTiers = ExtractWallDepthTiers(face, edge, faceOriginCm, topNormal,
-                                               lCache, visitedFaces
-        );
+        depthTiers = ExtractWallDepthTiers(face, edge, faceOriginCm, topNormal,
+                                           lCache, visitedFaces);
+       }
        if (!depthTiers.empty())
        {
         // printf("add depthTiers to edge\n");
         // fflush(stdout);
         edgeJson["depth_tiers"] = depthTiers;
        }
+
        edgeList.push_back(edgeJson);
       }
       faceObj["edges"] = edgeList;
@@ -1648,6 +1888,84 @@ json BuildSelectionJson(const IADSessionPtr& session, PartLabelCache lCache)
  } /* for selections */
 
  //return json::array({ selectionKeys.begin(), selectionKeys.end() });
+ return resp;
+}
+
+json BuildSelectedEdgesJson(const IADSessionPtr& session, PartLabelCache& lCache)
+{
+ auto selection = session->SelectedObjects;
+ long count = selection->Count;
+
+ json resp = json::array();
+
+ for (long i = 0; i < count; ++i)
+ {
+  IDispatchPtr selectedItem = selection->GetItem(_variant_t(i));
+  IADTargetProxyPtr proxy = selectedItem;
+
+  Mat4x4 worldMat;
+
+  // 1. Resolve Assembly Occurrence & Transform (if applicable)
+  if (proxy != nullptr)
+  {
+   if (IADOccurrencePtr occ = proxy->Occurrence; occ != nullptr)
+   {
+    if (occ->WorldTransform != nullptr)
+    {
+     std::string occurrenceName = (const char*)occ->Name;
+     worldMat = Mat4x4::FromAlibreTransform(occ->WorldTransform, occurrenceName);
+    }
+    // Update label cache from underlying Part inside the occurrence
+    if (IADSessionPtr partSess = occ->DesignSession)
+    {
+     lCache.UpdateIfNeeded(partSess);
+    }
+   }
+  }
+  else
+  {
+   // Standalone Part session
+   lCache.UpdateIfNeeded(session);
+  }
+
+  // 2. Unwrap target entity and filter for Edges
+  IDispatchPtr target = (proxy != nullptr) ? proxy->Target : selectedItem;
+  if (target != nullptr)
+  {
+   if (IADEdgePtr edge = target; edge != nullptr)
+   {
+    json edgeJson = AddEdgeInfo(edge, worldMat, lCache);
+    if (!edgeJson.is_null())
+    {
+     // Include occurrence transform details if inside an assembly
+     if (worldMat.isAssembly)
+     {
+      edgeJson["world_transform"] = worldMat.ToJson();
+     }
+
+     // Attach adjacent face references (useful for CAM/chamfers/fillets)
+     IADFacesPtr adjFaces = edge->Faces;
+     if (adjFaces != nullptr && adjFaces->Count > 0)
+     {
+      json faceRefs = json::array();
+      for (long f = 0; f < adjFaces->Count; ++f)
+      {
+       IADFacePtr adjFace = adjFaces->GetItem(f);
+       unsigned int fHash = KeyToShortId(adjFace->Key);
+       faceRefs.push_back({
+	 { "short_id", fHash },
+	 { "ui_label", lCache.GetLabel(fHash) }
+	});
+      }
+      edgeJson["adjacent_faces"] = faceRefs;
+     }
+
+     resp.push_back(edgeJson);
+    }
+   }
+  }
+ }
+
  return resp;
 }
 
@@ -1929,19 +2247,24 @@ int main()
    std::vector<unsigned int> currentKeys;
    for (long i = 0; i < selection->Count; ++i)
    {
-    IADTargetProxyPtr proxy = selection->GetItem(_variant_t(i));
+    // IADTargetProxyPtr proxy = selection->GetItem(_variant_t(i));
+    // if (IDispatchPtr target = proxy->Target; target != nullptr)
 
-    if (IDispatchPtr target = proxy->Target; target != nullptr)
+    IDispatchPtr selectedItem = selection->GetItem(_variant_t(i));
+    IADTargetProxyPtr proxy = selectedItem;
+    IDispatchPtr target = (proxy != nullptr) ? proxy->Target : selectedItem;
+
+    if (target != nullptr)
     {
-     if (IADFacePtr face = target; target != nullptr)
+     if (IADFacePtr face = target; face != nullptr)
      {
       currentKeys.push_back(0x10000000u ^ KeyToShortId(face->Key));
      }
-     else if (IADEdgePtr edge = target; target != nullptr)
+     else if (IADEdgePtr edge = target; edge != nullptr)
      {
       currentKeys.push_back(0x20000000u ^ KeyToShortId(edge->Key));
      }
-     else if (IADVertexPtr vert = target; target != nullptr)
+     else if (IADVertexPtr vert = target; vert != nullptr)
      {
       currentKeys.push_back(0x30000000u ^ KeyToShortId(vert->Key));
      }
@@ -1967,32 +2290,31 @@ int main()
     if (!currentKeys.empty())
     {
      // auto uiLabels = BuildUiLabelMap(session);
-#if 0
-     PrintSelectionDetails(selection, uiLabels);
-#else
-     PrintSelectionDetails(session, labelCache);
 
-     json selectionJson = BuildSelectionJson(session, labelCache);
-     // printf("\nBuildSelectionJson\n%s\n", PrettyPrintJsonPacked(selectionJson.c_str());
-     // fflush(stdout);
-#endif
+     PrintSelectionDetails(session, labelCache, false);
+
+     // json selectionJson = BuildSelectionJson(session, labelCache, false);
+     json selectionJson = BuildSelectedEdgesJson(session, labelCache);
 
      StepThroughJsonInAlibre(root, session, selectionJson);
 
-     IADTargetProxyPtr proxy = selection->GetItem(_variant_t(0));
-
-     if (IDispatchPtr target = proxy->Target; target != nullptr)
+     // IADTargetProxyPtr proxy = selection->GetItem(_variant_t(0));
+     //
+     // if (IDispatchPtr target = proxy->Target; target != nullptr)
+     // {
+     IDispatchPtr item0 = selection->GetItem(_variant_t(0L));
+     IADTargetProxyPtr proxy0 = item0;
+     IDispatchPtr target0 = (proxy0 != nullptr) ? proxy0->Target : item0;
+     if (IADFacePtr face = target0; face != nullptr)
      {
-      if (IADFacePtr face = target; face != nullptr)
-      {
-       plane2D.InitFromFace(selection);
-      }
+      plane2D.InitFromFace(face);
      }
     }
-    else
-    {
-     printf("\n[Selection Cleared]\n");
-    }
+    // }
+    // else
+    // {
+    //  printf("\n[Selection Cleared]\n");
+    // }
    }
   }
   // ReSharper disable once CppDeclaratorNeverUsed
@@ -2031,8 +2353,9 @@ std::string ExecuteCommand(const std::string& commandJson)
  {
   json req = commandJson.empty() ? json::object() : json::parse(commandJson);
   std::string cmd = req.value("command", "extract_selection");
+  bool enaDepthTiers = req.value("depth_tiers", false);
 
-  printf("call from python\n");
+  printf("call from python %s depth_tiers %d\n", cmd.c_str(), enaDepthTiers);
   fflush(stdout);
 
   if (cmd == "ping")
@@ -2043,6 +2366,7 @@ std::string ExecuteCommand(const std::string& commandJson)
    };
    return resp.dump();
   }
+  
   else if (cmd == "extract_selection")
   {
    // 1. Connect to AlibreX.AutomationHook
@@ -2073,7 +2397,7 @@ std::string ExecuteCommand(const std::string& commandJson)
 
    // 2. Call your existing JSON builder on session->SelectedObjects
    //    and return the resulting JSON string!
-   json e = BuildSelectionJson(session, dllLabelCache);
+   json e = BuildSelectionJson(session, dllLabelCache, enaDepthTiers);
    json resp;
    resp["status"] = "ok";
    resp["part"] = (const char*)session->Name;
@@ -2095,6 +2419,59 @@ std::string ExecuteCommand(const std::string& commandJson)
 
    return resp.dump();
   }
+
+  else if (cmd == "edge_selection")
+  {
+   IAutomationHookPtr hook;
+   HRESULT hr = hook.GetActiveObject(__uuidof(AutomationHook));
+   if (FAILED(hr) || hook == nullptr)
+   {
+    json resp = json({
+      { "status", "error" },
+      { "message", "Alibre Design is not running" }
+     });
+    return resp.dump();
+   }
+
+   IADRootPtr root = hook->Root;
+   IADSessionsPtr sessions = root->Sessions;
+   if (sessions == nullptr || sessions->Count == 0)
+   {
+    json resp =json ({
+      { "status", "error" },
+      { "message", "No open session in Alibre" }
+     });
+    return resp.dump();
+   }
+
+   IADSessionPtr session = sessions->GetItem(_variant_t(0L));
+   dllLabelCache.UpdateIfNeeded(session);
+
+   // 2. Call your existing JSON builder on session->SelectedObjects
+   //    and return the resulting JSON string!
+   json e = BuildSelectedEdgesJson(session, dllLabelCache);
+   json resp;
+   resp["status"] = "ok";
+   resp["part"] = (const char*)session->Name;
+   resp["entities"] = e;
+
+   printf("open output file\n");
+   fflush(stdout);
+
+   // Inside ExecuteCommand (or BuildSelectionJson) right before returning:
+   std::ofstream outFile(R"(C:\Development\Python\Pnc\Alibre\lastEdge.json)");
+   if (outFile.is_open())
+   {
+    outFile << resp.dump(2); // 2-space pretty-printed JSON for easy reading in an editor
+    outFile.close();
+   }
+
+   printf("output done\n");
+   fflush(stdout);
+
+   return resp.dump();
+  }
+
   json resp = json({
     { "status", "error" },
     { "message", "Unknown command: " + cmd }
@@ -2142,7 +2519,8 @@ int main()
 {
  SetConsoleOutputCP(CP_UTF8);
  // Your existing CLI loop can call ExecuteCommand(R"({"command":"extract_selection"})")
- std::string out = ExecuteCommand(R"({"command":"extract_selection"})");
+ const std::string out = ExecuteCommand(
+ R"({"command":"extract_selection","depth_tiers":false})");
  printf("%s\n", out.c_str());
  return 0;
 }
