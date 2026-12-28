@@ -64,23 +64,23 @@ def quadrant(p):
     (x, y) = p
     if x >= 0:
         if y >= 0:
-            return(0)
+            return 0
         else:
-            return(3)
+            return 3
     else:
         if y >= 0:
-            return(1)
+            return 1
         else:
-            return(2)
+            return 2
 
 def degAtan2(y, x):
     a = degrees(atan2(y, x))
     if a < 0.0:
         a += 360.0
-    return(a)
+    return a
 
 def xyDist(p0, p1):
-    return(hypot(p0[0] - p1[0], p0[1] - p1[1]))
+    return hypot(p0[0] - p1[0], p0[1] - p1[1])
 
 def calcAngle(center, point):
     dx = point[0] - center[0]
@@ -91,22 +91,22 @@ def calcAngle(center, point):
     if angle < 0:
         angle += 2 * pi
     # dprt("angle %5.1f" % (degrees(angle)))
-    return(angle)
+    return angle
 
 def fix(a):
     if a >= 360:
         a -= 360
-    return(a)
+    return a
 
 def prtSeg(seg):
     for l in seg:
         l.prt()
 
 def translate(p0, p1):
-    return((p0[0] - p1[0], p0[1] - p1[1]))
+    return p0[0] - p1[0], p0[1] - p1[1]
 
 def offset(p0, p1):
-    return((p0[0] + p1[0], p0[1] + p1[1]))
+    return p0[0] + p1[0], p0[1] + p1[1]
 
 def eqnLine(p0, p1):
     (x0, y0) = p0               # start and end
@@ -116,11 +116,11 @@ def eqnLine(p0, p1):
     if abs(dx) > abs(dy):       # if x change greater
         m = dy / dx
         b = y0 - m * x0
-        return (m, b, True)
+        return m, b, True
     else:                       # if y change greater
         m = dx / dy
         b = x0 - m * y0
-        return (m, b, False)
+        return m, b, False
 
 # orientation of three points
 
@@ -252,7 +252,7 @@ def segOrientation(seg, index):
     # l1.prt()
     # dprt()
     o = orientation(l0.p0, l0.p1, l1.p1)
-    return(o)
+    return o
 
 def findMinX(seg, dbg=False):
     if dbg:
@@ -273,7 +273,7 @@ def findMinX(seg, dbg=False):
             index = i
     if dbg:
         dprt("index %d minX %7.4f minY %7.4f" % (index, minX, minY))
-    return((index, minX))
+    return index, minX
 
 def pathDir(seg, dbg=False):
     if dbg:
@@ -319,9 +319,9 @@ def pathDir(seg, dbg=False):
     if dbg:
         dprt("minXDir %s" % (oStr(direction)))
         dprt()
-    return(direction)
+    return direction
 
-class Line():
+class Line:
     def __init__(self, p0, p1, i=-1, e=None):
         self.p0 = newPoint(p0)
         self.p1 = newPoint(p1)
@@ -341,12 +341,12 @@ class Line():
     def updateP0(self, p0):
         self.p0 = newPoint(p0)
         self.length = xyDist(self.p0, self.p1)
-        return(self)
+        return self
 
     def updateP1(self, p1):
         self.p1 = newPoint(p1)
         self.length = xyDist(self.p0, self.p1)
-        return(self)
+        return self
 
     def setupEquation(self):
         (x0, y0) = self.p0
@@ -392,7 +392,7 @@ class Line():
             m = -dx / dy
             xt = sqrt((d * d) / (1 + m * m))
             yt = m * xt
-        minus = False
+        # minus = False
         dir0 = orientation(self.p0, Point(xM, yM), Point(xM + xt, yM + yt))
         if dist > 0:        # if clockwise
             minus = dir0 != CCW
@@ -403,7 +403,7 @@ class Line():
             yt = -yt
         dir1 = orientation(self.p0, Point(xM, yM), Point(xM + xt, yM + yt))
         dprt("parallel direction %s %s" % (oStr(dir0), oStr(dir1)))
-        return(Line((x0 + xt, y0 + yt), (x1 + xt, y1 + yt), self.index))
+        return Line((x0 + xt, y0 + yt), (x1 + xt, y1 + yt), self.index)
 
     def midPoint(self, dist=0, dbg=False):
         (x0, y0) = self.p0
@@ -442,7 +442,7 @@ class Line():
                 dprt("midPoint direction %s" % (oStr(direction)))
         else:
             pM = Point(xM, yM)
-        return(pM)
+        return pM
 
     def linePoint(self, dist):
         (x0, y0) = self.p0
@@ -468,18 +468,18 @@ class Line():
         if y1 < y0:
             y = -y
         # dprt("x %8.3f y %8.3f" % (x, y))
-        return((x0 + x, y0 + y))
+        return x0 + x, y0 + y
 
     def split(self, dist):
         p = self.linePoint(dist)
         l0 = Line(self.p0, p, self.index)
         l1 = Line(p, self.p1, self.index)
-        return((l0, l1))
+        return l0, l1
 
     def splitPoint(self, p):
         l0 = Line(self.p0, p, self.index)
         self.updateP0(p)
-        return(l0)
+        return l0
 
     def intersect(self, l, end=1, trim=True, dbg=False):
         if l.lType == LINE:
@@ -501,7 +501,7 @@ class Line():
                         l.a1 = a
                     else:
                         l.a0 = a
-        return(p)
+        return p
 
     def point90(self, p, dist):
         (x0, y0) = self.p0
@@ -540,16 +540,16 @@ class Line():
 
         u = ((x - x0) * dx + (y - y0) * dy) / float(magSqr)
         if u < 0.0 or u > 1.0:
-            return(None)
+            return None
 
         xt = x0 + u * dx
         yt = y0 + u * dy
 
         d = hypot(xt - x, yt - y)
-        return(d)
+        return d
 
     def startDist(self, p):
-        return(xyDist(self.p0, p))
+        return xyDist(self.p0, p)
 
     def extend(self, dist, start):
         if start:
@@ -582,7 +582,7 @@ class Line():
             l = Line(p, p0)
         else:
             l = Line(p0, p)
-        return(l)
+        return l
 
     # a0*x + b0*y + c0 = 0
     # a1*x + b1*y + c1 = 0
@@ -713,39 +713,39 @@ class Line():
               (oStr(dir0), minus, xp, yp, xm, ym))
         if not minus:
             d = abs(a0*xp + b0*yp + c0) / sqrt(a0*a0 + b0*b0)
-            dprt("d %7.4f" % (d))
-            return(xp, yp)
+            dprt("d %7.4f" % d)
+            return xp, yp
         else:
             d = abs(a0*xm + b0*ym + c0) / sqrt(a0*a0 + b0*b0)
-            dprt("d %7.4f" % (d))
-            return(xm, ym)
+            dprt("d %7.4f" % d)
+            return xm, ym
 
     def horizontalTrim(self, yVal, yPlus):
         (x0, y0) = self.p0
         (x1, y1) = self.p1
         if yPlus:
             if (yVal <= y0) and (yVal <= y1):
-                return(None)
+                return None
             if (yVal >= y0) and (yVal >= y1):
-                return(self)
+                return self
         else:
             if (yVal >= y0) and (yVal >= y1):
-                return(None)
+                return None
             if (yVal <= y0) and (yVal <= y1):
-                return(self)
+                return self
         dx = x1 - x0
         dy = y1 - y0
         if abs(dy) < MIN_DIST:  # horizontal
             if yPlus:
                 if y0 >= yPlus:
-                    return(None)
+                    return None
                 else:
-                    return(self)
+                    return self
             else:
                 if y0 <= yPlus:
-                    return(None)
+                    return None
                 else:
-                    return(self)
+                    return self
         elif abs(dx) < MIN_DIST: # vertical
             p = Point(x0, yVal)
         else:
@@ -764,36 +764,36 @@ class Line():
                 self.p0 = p
             else:
                 self.p1 = p
-        return(self)
+        return self
 
     def verticalTrim(self, xVal, xPlus):
         (x0, y0) = self.p0
         (x1, y1) = self.p1
         if xPlus:
             if (xVal <= x0) and (xVal <= x1):
-                return(None)
+                return None
             if (xVal >= x0) and (xVal >= x1):
-                return(self)
+                return self
         else:
             if (xVal >= x0) and (xVal >= x1):
-                return(None)
+                return None
             if (xVal <= x0) and (xVal <= x1):
-                return(self)
+                return self
         dx = x1 - x0
         dy = y1 - y0
         if (xVal > x0) and (xVal > x1):
-            return(self)
+            return self
         if abs(dx) < MIN_DIST:  # vertical
             if xPlus:
                 if x0 >= xPlus:
-                    return(None)
+                    return None
                 else:
-                    return(self)
+                    return self
             else:
                 if x0 <= xPlus:
-                    return(None)
+                    return None
                 else:
-                    return(self)
+                    return self
         elif abs(dy) < MIN_DIST: # horizontal
             p = Point(y0, xVal)
         else:
@@ -812,7 +812,7 @@ class Line():
                 self.p0 = p
             else:
                 self.p1 = p
-        return(self)
+        return self
 
     def colinear(self, l):
         if l.lType == ARC:       # if other is an arc
@@ -871,7 +871,7 @@ class Line():
 
 # dxf arcs are always counter clockwise.
 
-class Arc():
+class Arc:
     def __init__(self, c, r, a0, a1, i=-1, e=None, direction=CCW, swap=True):
         self.c = newPoint(c)
         (cX, cY) = c
@@ -922,9 +922,9 @@ class Arc():
 
     def aEnd(self):
         if not self.swapped:
-            return(self.a1)
+            return self.a1
         else:
-            return(self.a0)
+            return self.a0
 
     def updateP0(self, p):
         p = newPoint(p)
@@ -935,7 +935,7 @@ class Arc():
             self.a1 = a
         self.p0 = p     # set end of this object
         self.calcLen()
-        return(self)
+        return self
 
     def updateP1(self, p):
         p = newPoint(p)
@@ -946,7 +946,7 @@ class Arc():
             self.a0 = a
         self.p1 = p     # set end of this object
         self.calcLen()
-        return(self)
+        return self
 
     def setupEquation(self):
         self.yPlus = (self.p0.y + self.p1.y) / 2 - self.c.y >= 0
@@ -978,11 +978,11 @@ class Arc():
     def swap(self):
         (self.p0, self.p1) = (self.p1, self.p0)
         self.swapped = not self.swapped
-        return(self)
+        return self
 
     def fixDist(self, dist):
         d = abs(dist)
-        minus = False
+        # minus = False
         if not self.swapped:    # if clockwise (swapped is ccw)
             minus = dist > 0.0  # dist > 0 is clockwise
             # if dist > 0.0:    # if clockwise
@@ -993,7 +993,7 @@ class Arc():
             #     minus = True
         if minus:
             d = -d
-        return(d)
+        return d
 
     def parallel(self, dist, direction=None, outside=None):
         if direction is None and outside is None:
@@ -1039,7 +1039,7 @@ class Arc():
             l1 = Arc(self.c, r, self.a0, self.a1, self.index)
             if self.swapped:
                 l1.swap()
-        return(l1)
+        return l1
 
     def midPoint(self, dist=0.0, dbg=False):
         a = radians((self.a1 + self.a0) / 2)
@@ -1093,7 +1093,7 @@ class Arc():
         l = copy(self)
         l.updateP1(p)
         self.updateP0(p)
-        return(l)
+        return l
 
     def intersect(self, l, trim=True, dbg=False):
         p = None
@@ -1111,7 +1111,7 @@ class Arc():
         # if p is None:
         #     dprt("a no intersection s %7.4f, %7.4f e %7.4f %7.4f" % \
         #           (self.p1.x, self.p1.y, l.p0.x, l.p1.y))
-        return(p)
+        return p
 
     def horizontalTrim(self, yVal, yPlus):
         if yPlus:
@@ -1124,7 +1124,7 @@ class Arc():
         r = self.r
         y = yVal - cY
         if abs(y) > r:
-            return(self)
+            return self
         aRad = asin(y / r)
         xMid = (self.p0.x + self.p1.x) / 2 - cX
         if xMid < 0:
@@ -1137,7 +1137,7 @@ class Arc():
         a1 = self.a1
         if a1 < self.a0:
             a1 += 360.0
-        if self.a0 < a and a <= a1:
+        if self.a0 < a <= a1:
             x = r * cos(aRad)
             p = Point(x + cX, y + cY)
             if yPlus:
@@ -1157,20 +1157,20 @@ class Arc():
             else:
                 self.a1 = a
             self.calcLen()
-        return(self)
+        return self
 
     def verticalTrim(self, xVal, xPlus):
         if xPlus:
             if self.p0.x >= xVal and self.p1.x >= xVal:
-                return(None)
+                return None
         else:
             if self.p0.x <= xVal and self.p1.x <= xVal:
-                return(None)
+                return None
         (cX, cY) = self.c
         r = self.r
         x = xVal - cX
         if abs(x) > r:
-            return(self)
+            return self
         aRad = acos(x / r)
         yMid = (self.p0.y + self.p1.y) / 2 - cY
         if yMid < 0:
@@ -1183,7 +1183,7 @@ class Arc():
         a1 = self.a1
         if a1 < self.a0:
             a1 += 360.0
-        if self.a0 < a and a <= a1:
+        if self.a0 < a <= a1:
             y = r * sin(aRad)
             p = Point(x + cX, y + cY)
             if xPlus:
@@ -1202,14 +1202,14 @@ class Arc():
                 self.a0 = a
             else:
                 self.a1 = a
-        return(self)
+        return self
 
     def point90(self, p, dist):
         (i, j) = self.c
         a = atan2(p.y - j, p[0] - i)
         d = self.fixDist(dist)
         d += self.r
-        return((i + d * cos(a), j + d * sin(a)))
+        return i + d * cos(a), j + d * sin(a)
 
     def pointDistance(self, p):
         a = degAtan2(p[1] - self.c.y, p[0] - self.c.x)
@@ -1219,14 +1219,14 @@ class Arc():
             if a < a1:
                 a += 360.0
             a1 += 360.0
-        if a0 <= a and a <= a1:
+        if a0 <= a <= a1:
             d = xyDist(p, self.c)
             # dprt("pDist %2d d %7.4f r %7.4f %7.4f "
             #       "a0 %7.4f a %7.4f a1 %7.4f" % \
             #       (self.index, d, self.r, d - self.r, self.a0, a, self.a1))
             d -= self.r
-            return(d)
-        return(None)
+            return d
+        return None
 
     def startDist(self, p):
         a = degAtan2(p[1] - self.c.y, p[0] - self.c.x)
@@ -1243,7 +1243,7 @@ class Arc():
         # dprt("startDist %d %7.4f t %5.1f a0 %5.1f a %5.1f a1 %5.1f "
         #       "swapped %s" % \
         #       (self.index, dist, t, self.a0, a, self.a1, self.swapped))
-        return(dist)
+        return dist
 
     def extend(self, dist, start=True):
         (i, j) = self.c
@@ -1296,7 +1296,7 @@ class Arc():
                 dprt("xx pb")
                 p = pb
             l = Line(p0, p)
-        return(l)
+        return l
 
     def colinear(self, l):
         if l.lType == LINE:
@@ -1330,7 +1330,7 @@ class Arc():
             l0 = Line(p, p1)
             l0.draw(layer)
             l0.label(str(self.index), layer)
-        return(p1)
+        return p1
 
     def onSegment(self, p):
         d0 = xyDist(p, self.p0)
@@ -1341,7 +1341,7 @@ class Arc():
             return True
         a = degAtan2(p[1] - self.c.y, p[0] - self.c.x)
         if self.a0 < self.a1:
-            return (self.a0-MIN_DIST) < a and a < (self.a1+MIN_DIST)
+            return (self.a0 - MIN_DIST) < a < (self.a1 + MIN_DIST)
         else:
             return self.a0 > (a-MIN_DIST) or (a+MIN_DIST) > self.a1
 
@@ -1414,8 +1414,8 @@ def lineLine(l0, l1, dbg=False):
     (x1, y1) = l0.p1
     (x2, y2) = l1.p0
     (x3, y3) = l1.p1
-    x = None
-    y = None
+    x = 0
+    y = 0
     if abs(x2 - x3) < MIN_DIST:    # l1 vertical
         x = x2
     elif abs(y2 - y3) < MIN_DIST:  # l1 horizontal
@@ -1459,7 +1459,7 @@ def lineLine(l0, l1, dbg=False):
     if dbg:
         dprt("x %7.4f y %7.4f" % (x, y))
         dprt()
-    return((x, y))              # return intersection
+    return x, y  # return intersection
 
 def lineCircle(l, c, r):
     # global lineIndex
@@ -1499,7 +1499,7 @@ def lineCircle(l, c, r):
     # if draw is not None:
     #     drawLineCircle(m, b, r, lineIndex)
     # lineIndex += 1
-    return((x + c[0], y + c[1]))
+    return x + c[0], y + c[1]
 
 # oblique line arc intersection
 #
@@ -1528,7 +1528,7 @@ def lineCircle(l, c, r):
 
 def lineArc(l0, l1, end, dbg=False):
     if dbg:
-        dprt("intersect line arc end %d" % (end))
+        dprt("intersect line arc end %d" % end)
         if end == 0:
             l1.prt()
             l0.prt()
@@ -1572,7 +1572,7 @@ def lineArc(l0, l1, end, dbg=False):
         t0 = qb * qb - 4 * qa * qc
         if abs(t0) < MIN_DIST:    # tangent
             x = -qb / (2 * qa)
-            pa = pb = p = (x, m * x + b)
+            pa = pb = (x, m * x + b)
         elif t0 > 0:              # two intersections
             t0 = sqrt(t0)
             xa = (-qb + t0) / (2 * qa) # plus solution
@@ -1593,7 +1593,7 @@ def lineArc(l0, l1, end, dbg=False):
                 pass
             #     l0.p0 = l1.p1
             #     p = l1.p1
-            return(p)
+            return p
     if end == 1:
         da = xyDist(l0.p1, pa)
         db = xyDist(l0.p1, pb)
@@ -1608,7 +1608,7 @@ def lineArc(l0, l1, end, dbg=False):
         p = pa
     else:
         p = pb
-    return(p)
+    return p
 
     # arc arc intersection
     #
@@ -1653,7 +1653,7 @@ def lineArc(l0, l1, end, dbg=False):
 def arcArc(l0, l1):
     if (xyDist(l0.c, l1.c) < MIN_DIST) and \
        (abs(l0.r - l1.r) < MIN_DIST): # if already intersecting
-        return(l0.p1)
+        return l0.p1
     (x0, y0) = l0.c             # arc 0
     r0 = l0.r
     (x1, y1) = l1.c             # arc 1
@@ -1684,7 +1684,7 @@ def arcArc(l0, l1):
             p = pa
         else:
             p = pb
-    return(p)
+    return p
 
 def lineLineArc(seg, l0, l1, dist, direction):
     lDir = orientation(l0.p0, l1.p0, l1.p1)
@@ -1698,7 +1698,7 @@ def lineLineArc(seg, l0, l1, dist, direction):
     # common point is l0.p1 and l1.p0
     dbg = False
     if False:
-        p = None
+        # p = None
         c = 0
         for d0 in (dist, -dist):
             pl0 = l0.parallel(d0)
@@ -1710,7 +1710,7 @@ def lineLineArc(seg, l0, l1, dist, direction):
                     p = lineLine(pl0, pl1)
                 if dbg and draw is not None:
                     (x, y) = p
-                    draw.text('%d' % (c), (x - 0.010, y - 0.005), 0.010)
+                    draw.text('%d' % c, (x - 0.010, y - 0.005), 0.010)
                 if ((inside(p, seg, dbg) & 1) == 0) == flag:
                     break
                 c += 1
@@ -1726,7 +1726,7 @@ def lineLineArc(seg, l0, l1, dist, direction):
         p = lineLine(pl0, pl1)
     if p is None:
         ePrint("+++ no intersection")
-        return(None)
+        return None
     # dprt("%3s p %7.4f, %7.4f d0 %8.3f d1 %8.3f" % \
     #       (oStr(lDir), p[0], p[1], d0, d1))
     # dflush()
@@ -1749,7 +1749,7 @@ def lineLineArc(seg, l0, l1, dist, direction):
     #     draw.drawCross(p)
     #     draw.drawCross(p0)
     #     draw.drawCross(p1)
-    return(arc)
+    return arc
 
 # x^2 + y^2 = r^2
 # (x - d)^2 + y^2 = r1^2
@@ -1808,9 +1808,9 @@ def inside(p, seg, dbg=False):
             if x0 == x1:               # if line vertical
                 pass
             elif x0 < x1:              # if start x < end x
-                if x0 < x and x <= x1: # if point lies between ends
+                if x0 < x <= x1: # if point lies between ends
                     test = True        # test y
-            elif x1 < x and x <= x0:   # if point lies between ends
+            elif x1 < x <= x0:   # if point lies between ends
                 test = True            # test y
             if test:                   # if y test needed
                 if y < y0 and y < y1:  # if point below both ends
@@ -1839,7 +1839,7 @@ def inside(p, seg, dbg=False):
                               "yCheck %8.3f %s" % \
                               (l.a0, angle, l.a1, yCheck,
                                ('cw', 'ccw')[l.swapped]))
-                    if l.a0 < angle and angle <= l.a1: # if on arc
+                    if l.a0 < angle <= l.a1: # if on arc
                         if y < yCheck: # if point below intersection
                             cType = 3
                             cross += 1 # then it intersect
@@ -1848,8 +1848,8 @@ def inside(p, seg, dbg=False):
                 dprt("cType %d cross %d" % (cType, cross))
     if dbg and draw is not None:
         dprt()
-        draw.drawX(p, "i%d" % (cross))
-    return(cross)
+        draw.drawX(p, "i%d" % cross)
+    return cross
 
 def rotateMinDist(p, seg):
     minDist = 1000
@@ -1863,7 +1863,7 @@ def rotateMinDist(p, seg):
     # dprt()
     # dprt("index %2d minDist %7.4f" % (index, minDist))
     seg = seg[index:] + seg[:index]
-    return(seg)
+    return seg
 
 def pathLength(seg):
     totalLength = 0.0
@@ -1877,7 +1877,7 @@ def pathLength(seg):
     #     dprt("%2d len %7.4f total %7.4f" % (l.index, l.length, totalLength))
     # dprt("totalLength %7.4f" % (totalLength))
     # dprt()
-    return(totalLength)
+    return totalLength
 
 def reverseSeg(seg, makeCopy=True) -> list[int]:
     newSeg = []
@@ -1890,7 +1890,7 @@ def reverseSeg(seg, makeCopy=True) -> list[int]:
             l.index = i
             i += 1
         newSeg.append(l)
-    return(newSeg)
+    return newSeg
 
 def splitArcs(seg, splitAngle=90, dbg=False) -> list[Arc]:
     if dbg:
@@ -2087,7 +2087,7 @@ def combineArcs(seg):
     # for l in newSeg:
     #     l.prt()
     # dprt()
-    return(newSeg)
+    return newSeg
 
 def createPath(seg, dist, outside, tabPoints=None,
                closed=True, ref=None, addArcs=False,
@@ -2182,7 +2182,7 @@ def createPath(seg, dist, outside, tabPoints=None,
     print("***")
     for (i, l) in enumerate(newSeg):
         if False and dbg:
-            dprt("processing %d" % (l.index))
+            dprt("processing %d" % l.index)
             l.prt()
             dprt()
             # l.draw()
@@ -2195,7 +2195,7 @@ def createPath(seg, dist, outside, tabPoints=None,
             #     draw.drawX(pMid, "i%d-%d" % (cross, l.index))
             if ((cross & 1) == 0) != outside:
                 ePrint("createPath - parallel line not on correct side")
-                dprt("choose distance negative %d" % (cross))
+                dprt("choose distance negative %d" % cross)
                 d = -d
                 
         if l.index != INDEX_MARKER:
@@ -2248,7 +2248,7 @@ def createPath(seg, dist, outside, tabPoints=None,
                     if dbg:
                         dprt("dp %7.4f p %7.4f, %7.4f" % (dp, p[0], p[1]))
                         if draw is not None:
-                            draw.drawX(p0, "T%d" % (n), True)
+                            draw.drawX(p0, "T%d" % n, True)
                     segTabPoints.append(p0)
                 else:
                     if dbg:
@@ -2303,7 +2303,7 @@ def createPath(seg, dist, outside, tabPoints=None,
             l.draw()
             labelP(l.p0, "%s %d" % (l.lStr[0].upper(), l.index))
         dprt()
-    return(newPath, segTabPoints)
+    return newPath, segTabPoints
 
 def labelPoints(seg):
     if draw is None:
@@ -2320,7 +2320,7 @@ def labelP(p, txt, layer=None):
         return
     (x, y) = p
     # cfg.draw.text('%s' % (txt), (x + .010, y + .010), .025)
-    draw.text('%s' % (txt), (x, y), .010, layer=layer)
+    draw.text('%s' % txt, (x, y), .010, layer=layer)
 
 def printPoint(name, point):
     dprt("%s x %6.4f y %6.4f" % (name, point[0], point[1]))
