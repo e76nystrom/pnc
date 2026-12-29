@@ -1563,6 +1563,115 @@ struct Mat4x4
     double* d = nullptr;
     if (SUCCEEDED(SafeArrayAccessData(psa, reinterpret_cast<void**>(&d))) && d != nullptr)
     {
+     // Detect Column-Major vs Row-Major:
+     // Column-Major (Alibre/ACIS standard): translation is at d[12], d[13], d[14]
+     // Row-Major: translation is at d[3], d[7], d[11]
+     bool isColumnMajor = (std::fabs(d[3]) < 1e-9 && std::fabs(d[7]) < 1e-9 && std::fabs(d[11]) < 1e-9);
+
+     if (isColumnMajor)
+     {
+      // Column 0 (X axis)
+      res.m[0][0] = d[0];  res.m[1][0] = d[1];  res.m[2][0] = d[2];  res.m[3][0] = 0.0;
+      // Column 1 (Y axis)
+      res.m[0][1] = d[4];  res.m[1][1] = d[5];  res.m[2][1] = d[6];  res.m[3][1] = 0.0;
+      // Column 2 (Z axis)
+      res.m[0][2] = d[8];  res.m[1][2] = d[9];  res.m[2][2] = d[10]; res.m[3][2] = 0.0;
+      // Column 3 (Translation in cm -> multiply by 10.0 for mm)
+      res.m[0][3] = d[12] * 10.0;
+      res.m[1][3] = d[13] * 10.0;
+      res.m[2][3] = d[14] * 10.0;
+      res.m[3][3] = 1.0;
+     }
+     else
+     {
+      // Row-Major fallback
+      res.m[0][0] = d[0];  res.m[0][1] = d[1];  res.m[0][2] = d[2];  res.m[0][3] = d[3]  * 10.0;
+      res.m[1][0] = d[4];  res.m[1][1] = d[5];  res.m[1][2] = d[6];  res.m[1][3] = d[7]  * 10.0;
+      res.m[2][0] = d[8];  res.m[2][1] = d[9];  res.m[2][2] = d[10]; res.m[2][3] = d[11] * 10.0;
+      res.m[3][0] = 0.0;   res.m[3][1] = 0.0;   res.m[3][2] = 0.0;   res.m[3][3] = 1.0;
+     }
+
+     SafeArrayUnaccessData(psa);
+    }
+    SafeArrayDestroy(psa);
+   }
+   return res;
+  }
+
+ // Transforms local point (cm) -> Assembly World point (mm)
+ [[nodiscard]] Vec3 TransformPointCmToWorldMm(const IADPointPtr& ptCm) const
+  {
+   if (ptCm == nullptr) return { 0.0, 0.0, 0.0 };
+
+   double x = ptCm->X * 10.0; // cm -> mm
+   double y = ptCm->Y * 10.0;
+   double z = ptCm->Z * 10.0;
+
+   return {
+    RoundMm(m[0][0] * x + m[0][1] * y + m[0][2] * z + m[0][3]),
+    RoundMm(m[1][0] * x + m[1][1] * y + m[1][2] * z + m[1][3]),
+    RoundMm(m[2][0] * x + m[2][1] * y + m[2][2] * z + m[2][3])
+   };
+  }
+
+ // Transforms local direction vector -> Assembly World unit vector (no translation)
+ [[nodiscard]] Vec3 TransformNormal(const IADVectorPtr& vec) const
+  {
+   if (vec == nullptr) return { 0.0, 0.0, 0.0 };
+
+   Vec3 v = {
+    m[0][0] * vec->X + m[0][1] * vec->Y + m[0][2] * vec->Z,
+    m[1][0] * vec->X + m[1][1] * vec->Y + m[1][2] * vec->Z,
+    m[2][0] * vec->X + m[2][1] * vec->Y + m[2][2] * vec->Z
+   };
+   return v.Normalized();
+  }
+
+ [[nodiscard]] json ToJson() const
+  {
+   json j;
+   j["is_assembly_occurrence"] = isAssembly;
+   if (!occurrenceName.empty())
+   {
+    j["occurrence_name"] = occurrenceName;
+   }
+   j["matrix_mm"] = {
+    { RoundMm(m[0][0]), RoundMm(m[0][1]), RoundMm(m[0][2]), RoundMm(m[0][3]) },
+    { RoundMm(m[1][0]), RoundMm(m[1][1]), RoundMm(m[1][2]), RoundMm(m[1][3]) },
+    { RoundMm(m[2][0]), RoundMm(m[2][1]), RoundMm(m[2][2]), RoundMm(m[2][3]) },
+    { RoundMm(m[3][0]), RoundMm(m[3][1]), RoundMm(m[3][2]), RoundMm(m[3][3]) }
+   };
+   j["translation_mm"] = { RoundMm(m[0][3]), RoundMm(m[1][3]), RoundMm(m[2][3]) };
+   return j;
+  }
+};
+
+#if 0
+struct Mat4x4
+{
+ double m[4][4] = {
+  { 1.0, 0.0, 0.0, 0.0 },
+  { 0.0, 1.0, 0.0, 0.0 },
+  { 0.0, 0.0, 1.0, 0.0 },
+  { 0.0, 0.0, 0.0, 1.0 }
+ };
+ bool isAssembly = false;
+ std::string occurrenceName;
+
+ // Reads Alibre's 16-double SAFEARRAY via xform->Array()
+ static Mat4x4 FromAlibreTransform(const IADTransformationPtr& xform, const std::string& occName = "")
+  {
+   Mat4x4 res;
+   res.occurrenceName = occName;
+   if (xform == nullptr) return res;
+
+   res.isAssembly = true;
+   SAFEARRAY* psa = xform->Array();
+   if (psa != nullptr)
+   {
+    double* d = nullptr;
+    if (SUCCEEDED(SafeArrayAccessData(psa, reinterpret_cast<void**>(&d))) && d != nullptr)
+    {
      // Alibre stores the 4x4 matrix in row-major order (16 doubles):
      // Translation components d[3], d[7], d[11] are in cm -> multiply by 10.0 for mm
      res.m[0][0] = d[0];  res.m[0][1] = d[1];  res.m[0][2] = d[2];  res.m[0][3] = d[3]  * 10.0;
@@ -1621,6 +1730,7 @@ struct Mat4x4
    return j;
   }
 };
+#endif
 
 json AddEdgeInfo(const IADEdgePtr& edge, const Mat4x4& xForm, PartLabelCache& lCache)
 {
