@@ -1,7 +1,7 @@
 import json
-from sys import stdout
+# from sys import stdout
 from typing import Dict #  , List# , Union, Any
-from geometry import (Arc, CCW, Line, newPoint, orientation, oString,
+from geometry import (Arc, CCW, Line, newPoint, orientation, # oString,
                       Point, splitArcsNew) #, radians, CW
 import re
 from typing import Any
@@ -10,12 +10,12 @@ import numpy as np
 import math
 from typing import List  # , Optional, Tuple
 from shapely.geometry import Point as ShapelyPoint, Polygon
-import matplotlib.pyplot as plt
+# import matplotlib.pyplot as plt
 
 def toShapely(p: Point) -> ShapelyPoint:
     return ShapelyPoint(p.x, p.y)
 
-from hsmClearing import hsmRun
+# from hsmClearing import hsmRun
 
 def _format_inline(val: Any) -> str:
     """Renders primitives or small structures as compact single-line JSON."""
@@ -399,59 +399,20 @@ client = bridgeClient(dll_path)
 
 def callAlibreDLL(action):
     retVal = client.run_command(action)
-
-    # result, seg = retVal
-    #
-    #status = result.get("status", "unknown")
-
-    # Forward valid geometry to your CAM program if a callback was provided
-    # if status == "ok":
-    #     pass
     return retVal
 
-def jsonToInternal(jDict: dict[str, Any], enaPoints=False) -> tuple[list[list[Line | Arc]], list[dict[str, Any]]]:
+def jsonToInternal(jDict: dict[str, Any]) -> list[list[Line | Arc]]:
     seg: list[list[Line | Arc]] = []
     faces =  jDict["entities"]
 
-    print("faces from Alibre")
-    print(jsonPretty(faces, indent=2))
-    stdout.flush()
-
-    loopList: list[dict[str, Any]] = []
-    # 2. Walk every selected FACE -> LOOP -> EDGE
+    # loopList: list[dict[str, Any]] = []
     for fNum, f in enumerate(faces):
         if f.get("type") != "FACE":
             continue
-
-        p = f["plane"]
-        print("plane origin", p["origin"], " normal ", p["normal"])
-        stdout.flush()
-
         face = transform_face_data_to_xy(f)
-
-        print("transformed faces")
-        print(jsonPretty(face, indent=2))
-        stdout.flush()
-
-        # face_label = face.get("ui_label", "")
-        # plane_origin = face.get("plane", {}).get("origin", [0.0, 0.0, 0.0])
-        # plane_normal = face.get("plane", {}).get("normal", [0.0, 0.0, 1.0])
-
-        print()
         for lNum, loop in enumerate(face.get("loops", [])):
             l: list[Line | Arc] = []
-            # loop_index = loop.get("loop_index", 0)
-            # is_outer = loop.get("is_outer", False)
-
             edgesChained = chain_loop(loop.get("edges"), tol=0.01)
-
-            # Optional: Start a new contour / layer / loop in your internal structure
-            # internal_loop = create_internal_loop(loop_index, is_outer)
-            if enaPoints:
-                pointList: list[Point] = []
-                currentLoop = faces[fNum]["loops"][lNum]
-                currentLoop["points"] = pointList
-            print("loop id", id(loop))
             for eNum, edge in enumerate(edgesChained):
                 n0 = lNum * 100 + eNum
                 edge_type = edge.get("type", "").upper()
@@ -462,63 +423,30 @@ def jsonToInternal(jDict: dict[str, Any], enaPoints=False) -> tuple[list[list[Li
                 if edge_type == "LINE":
                     p1 : Point = newPoint(edge["p1"][0:2])  # [x, y, z] in mm
                     p2 : Point = newPoint(edge["p2"][0:2])  # [x, y, z] in mm
-
-                    # add_internal_line(p1, p2, is_outer=is_outer, max_depth=max_depth_mm)
-                    tmp = "LINE p1 (%6.1f, %6.1f) p2 (%6.1f, %6.1f)" % (fl(p1) + fl(p2))
-                    print(tmp.ljust(90, ' '), end="")
-                    stdout.flush()
                     tmpLine = Line(p1[0:2], p2[0:2], i=n0, e=edge_label)
                     l.append(tmpLine)
-                    tmpLine.prt()
-                    # shapely
-                    if enaPoints:
-                        pointList.append(p1)
 
                 elif edge_type == "ARC":
-                    p1 = newPoint(edge["p1"][0:2])     # Start point [x, y, z] in mm
-                    p2 = newPoint(edge["p2"][0:2])     # End point [x, y, z] in mm
-                    pMid = newPoint(edge["p_mid"][0:2])     # mid point [x, y, z] in mm
-                    center = newPoint(edge["c"][0:2])       # Arc center [x, y, z] in mm
-                    radius = edge["radius"]  # Radius in mm
-                    # normal = edge.get("normal", [0.0, 0.0, 1.0])
-                    # is_reversed = edge.get("is_reversed", False)
+                    p1 = newPoint(edge["p1"][0:2])      # Start point [x, y, z] in mm
+                    p2 = newPoint(edge["p2"][0:2])      # End point [x, y, z] in mm
+                    pMid = newPoint(edge["p_mid"][0:2]) # mid point [x, y, z] in mm
+                    center = newPoint(edge["c"][0:2])   # Arc center [x, y, z] in mm
+                    radius = edge["radius"]             # Radius in mm
                     if lNum == 4:
                         pass
-                    # add_internal_arc(center, radius, p1, p2, normal=normal, is_reversed=is_reversed,
-                    #                  is_outer=is_outer, max_depth=max_depth_mm)
                     o = orientation(newPoint(p1), newPoint(pMid), newPoint(p2))
-                    tmp = "ARC  p1 (%6.1f, %6.1f) p2 (%6.1f, %6.1f) pMid (%6.1f, %6.1f) c (%6.1f, %6.1f) " % \
-                          (fl(p1) + fl(p2) + fl(pMid) + fl(center))
-                    print(tmp.ljust(90, ' '), end="")
-                    # print("direction ", oString[o])
-                    stdout.flush()
                     tmpArc = Arc(center[0:2], radius, p1[0:2], p2[0:2], i=n0, e=edge_label,
                                  direction=o, swap=False)
-                    # l.append(tmpArc)
-                    tmpArc.prt()
                     arcs = splitArcsNew([tmpArc])
                     if len(arcs) <= 1:
                         l.append(tmpArc)
-                        print(" " * 90, end="")
-                        tmpArc.prt()
                     else:
                         for arc in arcs:
                             arc.e = edge_label
                             l.append(arc)
-                            print(" " * 90, end="")
-                            arc.prt()
-                    # shapely
-                    if enaPoints:
-                        arcSeg = arc_to_segments(p1, p2, center, radius)
-                        pointList.extend(arcSeg)
-
                 elif edge_type == "CIRCLE":
                     center = edge["center"]  # Circle center [x, y, z] in mm
                     radius = edge["radius"]  # Radius in mm
-                    # normal = edge.get("normal", [0.0, 0.0, 1.0])
-
-                    # add_internal_circle(center, radius, normal=normal,
-                    #                     is_outer=is_outer, max_depth=max_depth_mm)
                     circleArcs = splitArcIntoQuadrants(center, radius, True)
                     try:
                         c = newPoint(center[0:2])
@@ -527,144 +455,69 @@ def jsonToInternal(jDict: dict[str, Any], enaPoints=False) -> tuple[list[list[Li
                             p1 = newPoint(arc["p2"][0:2])
                             a = Arc(c, radius, p0, p1, i=n0, e=edge_label, direction=CCW)
                             l.append(a)
-                            a.prt()
-                            if enaPoints:
-                                arcSeg = arc_to_segments(p0, p1, c, radius)
-                                pointList.extend(arcSeg)
                     except Exception as e:
                         print(e)
 
-            if enaPoints and len(pointList) > 0:
-                loopList.append(faces[fNum]["loops"][lNum])
-            print("\ncheck orientation of loop")
-            last = l[-1]
-            print(" " * 52, end="")
-            last.prt()
-            prev0 = last.p0
-            prev1 = last.p1
-
-            # oPrev = None
-            for segment in l:
-                p0 = segment.p0
-                p1 = segment.p1
-                if abs(p0.x - prev1.x) > 0.01 or abs(p0.y - prev1.y) > 0.01:
-                    print("break in loop")
-                o = orientation(prev0, p0, p1)
-                print("(%6.1f %6.1f) (%6.1f %6.1f) (%6.1f %6.1f) %3s" % \
-                      (prev0.x, prev0.y, p0.x, p0.y, p1.x, p1.y,
-                       oString[o]), end=" ")
-                segment.prt()
-                prev0 = p0
-                prev1 = p1
-            print()
             seg.append(l)
-    return seg, loopList
+    return seg #, loopList
 
-def camTest(loopList, fig: plt.Figure):
-    print("loops")
+def sortPockets(loopList: list[dict[str, Any]]) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
+    """Identifies all machining pockets and their direct interior islands using geometric containment."""
+    if not loopList:
+        return []
+
+    entries = []
     for loop in loopList:
-        print(format_points_only(jsonPretty(loop, indent=2)))
+        pts = loop.get("points", [])
+        if len(pts) < 3:
+            continue
+        poly = Polygon([(p.x, p.y) if hasattr(p, "x") else p for p in pts])
+        if not poly.is_valid:
+            poly = poly.buffer(0)
+        entries.append({
+            "poly": poly,
+            "loop": loop,
+            "area": poly.area,
+            "is_outer": loop.get("is_outer", False),
+        })
 
-    pocketInfo = sortPockets(loopList)
+    if not entries:
+        return []
 
-    for pocketLoop, islandLoops in pocketInfo:
-        print("\npocket loop\n", format_points_only(jsonPretty(pocketLoop, indent=2)))
-        print("\nisland loop\n", format_points_only(jsonPretty(islandLoops, indent=2)))
-        if True:
-            # Assuming `pocket_points` is your List[Point] outer boundary from Alibre Design
-            # and `island_points_list` is an optional List[List[Point]] for interior bosses (or None)
-            # tool_radius = 1  # e.g., 6mm endmill -> 3.0mm radius
-            # stock_allowance = 0.2  # Radial stock left on walls for the finish pass
-            # stepover = 1  # Radial engagement per slice (20% of 6mm tool diameter)
-            # cut_mode = "climb"  # Use "climb" for micro-lift returns or "zigzag" for continuous back-and-forth
-            # min_spiral_radius = 4.8  # Minimum open radius (as a multiple of stepover) to seed a circular spiral
+    # Calculate topological nesting depth for every loop
+    for e in entries:
+        pt = e["poly"].representative_point()
+        containing = [
+            other for other in entries
+            if other is not e and other["poly"].contains(pt)
+        ]
+        e["depth"] = len(containing)
+        e["parents"] = containing
 
-            # 1. Plan the multi-spiral and linked corner/channel peeling paths
-            # sPList = [ShapelyPoint(p.x, p.y) for p in pocketLoop["points"]]
-            sPList = pocketLoop["points"]
-            rawHoles = []
-            for islandLoop in islandLoops:
-                # holeList = [ShapelyPoint(p.x, p.y) for p in islandLoop["points"]]
-                holeList = islandLoop["points"]
-                rawHoles.append(holeList)
+    # If there is a single outer boundary containing the face, pockets start at depth 1.
+    # If only pocket boundaries were selected without an outer perimeter, pockets start at depth 0.
+    depth0 = [e for e in entries if e["depth"] == 0]
+    if len(depth0) == 1 and len(entries) > 1 and depth0[0]["is_outer"]:
+        pocket_depth = 1
+    elif len(depth0) == 1 and len(entries) > 1 and all(depth0[0] in e["parents"] for e in entries if e is not depth0[0]):
+        pocket_depth = 1
+    else:
+        pocket_depth = 0
 
-            if True:
-                hsmRun(sPList, rawHoles, fig) # MatplotlibFigure
-            # else:
-            #     poly_finish, center_spirals, peel_moves, total_swept = plan_hsm_pocket1(
-            #         raw_outer=sPList,
-            #         raw_holes=rawHoles,
-            #         tool_radius=tool_radius,
-            #         stock_allowance=stock_allowance,
-            #         stepover=stepover,
-            #         cut_mode=cut_mode,
-            #         min_spiral_radius=min_spiral_radius,
-            #     )
-            #
-            #     # 2. Plot the walls, finish pass, spirals, peel strokes, micro-lift links, and coverage
-            #     # print(pointList)
-            #     # stdout.flush()
-            #     cSpirals = [[Point(p.x, p.y) for p in spiral] for spiral in center_spirals]
-            #     plot_hsm_pocket1(
-            #         raw_outer=pocketLoop["points"],
-            #         poly_finish=poly_finish,
-            #         center_spirals=cSpirals,
-            #         peel_moves=peel_moves,
-            #         total_swept=total_swept,
-            #         raw_holes=None,  # Must match raw_holes passed to plan_hsm_pocket
-            #         cut_mode=cut_mode,
-            #     )
+    pockets_result: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
 
-    #print(jsonPretty(faces, indent=2))
+    # Extract all pockets at pocket_depth
+    pocket_entries = [e for e in entries if e["depth"] == pocket_depth]
 
-# Point2D = Tuple[float, float]
+    for p_entry in pocket_entries:
+        # Direct islands/holes are at depth == pocket_depth + 1 and reside inside this specific pocket
+        islands = [
+            e["loop"] for e in entries
+            if e["depth"] == pocket_depth + 1 and p_entry["poly"].contains(e["poly"].representative_point())
+        ]
+        pockets_result.append((p_entry["loop"], islands))
 
-def sortPockets(loopList):
-    items = []
-    for loop in loopList:
-        points = loop["points"]
-        poly = Polygon(points)
-        items.append((poly.area, poly, loop))
-
-    items.sort(key=lambda x: x[0], reverse=True)
-    # partOutline = items.pop(0)
-    pockets = []
-    while items:
-        _, pocketPoly, loop = items.pop(0)
-        directIslands = []
-        remainingItems = []
-        insidePocket = []
-        for item in items:
-            _, testPoly, testLoop = item
-            if not testLoop["is_outer"]:
-                continue
-            if pocketPoly.contains(testPoly.representative_point()):
-                insidePocket.append(item)
-            else:
-                remainingItems.append(item)
-
-        # Keep only DIRECT islands (exclude sub-pockets nested inside an island)
-        for idx, (_, islandPoly, islandLoop) in enumerate(insidePocket):
-            isNestedDeeper = False
-            islandCenter = islandPoly.representative_point()
-
-            for j, (_, otherPoly, otherLoop) in enumerate(insidePocket):
-                if j == idx:
-                    continue
-                if otherPoly.contains(islandCenter):
-                    isNestedDeeper = True
-                    break
-
-            if isNestedDeeper:
-                # Put sub-pockets back into the queue to be processed later
-                remainingItems.append(insidePocket[idx])
-            else:
-                directIslands.append(islandLoop)
-
-        pockets.append((loop, directIslands))
-        items = remainingItems
-
-    return pockets
+    return pockets_result
 
 def arc_to_segments(
     start_pt: Point,
@@ -955,10 +808,4 @@ def splitArcIntoQuadrants(center: List[float],
             "radius": radius,
             "direction": direction,
         })
-    return sub_arcs
-
-def getFixture(fixtures: list[dict[Any, Any]], seg: list): # -> list[dict]:
-    pass
-
-def getPart(part: list[dict[Any, Any]], seg: list): # -> dict:
-    pass
+    return sub_

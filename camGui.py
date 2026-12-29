@@ -11,10 +11,11 @@ import plotly.graph_objects as go  # type: ignore[import-untyped]
 import tkinter as tk
 
 from AlibreJson import (GET_PART, GET_FIXTURE, GET_CLAMPS, GET_CUSTOM_REF, PING_BRIDGE,
-                        callAlibreDLL, camTest, jsonToInternal, setup,
+                        callAlibreDLL, jsonToInternal, setup, sortPockets, # , camTest
                         jsonPretty, format_points_only)
 from dataclasses import dataclass, field
-from geometry import Arc, Line, Point
+from geometry import Arc, Line, MIN_DIST, Point
+from hsmClearing import plan_hsm_pocket, plot_hsm_pocket, generate_gcode, PathSegment
 from json import JSONDecodeError
 from math import hypot
 from nicegui import events, run, ui
@@ -22,13 +23,12 @@ from pathlib import Path
 from sys import stdout
 from tkinter import filedialog
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
-
-from points import addPoints
-MIN_D = .0001
 # from typing import reveal_type
 
+from points import addPoints
+
 # ==============================================================================
-# TABLE-DRIVEN CONSTANTS (CHEAT SHEET & TYPO PREVENTION)
+# 1. TABLE-DRIVEN CONSTANTS (CHEAT SHEET & TYPO PREVENTION)
 # ==============================================================================
 
 class OpType:
@@ -66,7 +66,7 @@ class RefOrigin:
     CUSTOM      = "Custom"
 
 # ==============================================================================
-# SCHEMA / TEMPLATE DEFINITIONS
+# 2. SCHEMA / TEMPLATE DEFINITIONS
 # ==============================================================================
 
 @dataclass
@@ -85,46 +85,20 @@ class ActionDef:
     label: str             # Button text
     color: str = "primary" # Quasar color (primary, positive, warning, etc.)
     icon: Optional[str] = None
+    callback: Optional[Callable[[Any, Any], None]] = None # Direct function hook (parent, child)
 
 @dataclass
 class OpTemplate:
     op_type: str
     title: str
     color: str
+    child_cls: type                                              # Dataclass to instantiate (e.g. PocketChild)
     fields: List[FieldDef]                                       # Inputs on the card face
     advanced_fields: List[FieldDef] = field(default_factory=list)# Inputs inside the ⚙ dialog
     actions: List[ActionDef] = field(default_factory=list)       # Custom buttons on card face
 
-# Reusable standard advanced field sets (can be shared or customized per op)
-STANDARD_ROUGH_ADVANCED: List[FieldDef] = [
-    FieldDef("spindle_rpm",    label="Spindle RPM",      field_type=FieldType.NUMBER, default=12000,  width=InputWidth.NORMAL, show_stepper=False),
-    FieldDef("feed_rough",     label="Rough Feed",       field_type=FieldType.NUMBER, default=1200.0, width=InputWidth.NORMAL),
-    FieldDef("feed_finish",    label="Finish Feed",      field_type=FieldType.NUMBER, default=800.0,  width=InputWidth.NORMAL),
-    FieldDef("feed_plunge",    label="Plunge Feed",      field_type=FieldType.NUMBER, default=300.0,  width=InputWidth.NORMAL),
-    FieldDef("z_stepdown",     label="Z Stepdown",       field_type=FieldType.NUMBER, default=3.0,    width=InputWidth.NORMAL),
-    FieldDef("ramp_angle_deg", label="Helical Ramp (°)", field_type=FieldType.NUMBER, default=3.0,    width=InputWidth.NORMAL),
-    FieldDef("z_safe",         label="Safe Z",           field_type=FieldType.NUMBER, default=5.0,    width=InputWidth.NORMAL),
-]
-
-POCKET_TEMPLATE = OpTemplate(
-    op_type=OpType.POCKET,
-    title="HSM Pocket",
-    color=CardColor.POCKET,
-    fields=[
-        FieldDef("tool_radius",     label="Tool R",     field_type=FieldType.NUMBER, default=3.0,           width=InputWidth.COMPACT),
-        FieldDef("stepover",        label="Step",       field_type=FieldType.NUMBER, default=1.5,           width=InputWidth.COMPACT),
-        FieldDef("stock_allowance", label="F Allow",    field_type=FieldType.NUMBER, default=0.2,           width=InputWidth.COMPACT),
-        FieldDef("cut_mode",        label="Mode",       field_type=FieldType.SELECT, default=CutMode.CLIMB, width=InputWidth.WIDE,
-                 options=[CutMode.CLIMB, CutMode.ZIGZAG]),
-    ],
-    advanced_fields=STANDARD_ROUGH_ADVANCED,
-    actions=[
-        ActionDef("gen_gcode", label="G-Code", color="positive", icon="play_arrow"),
-    ],
-)
-
 # ==============================================================================
-# 1. DATA MODELS: Advanced Params & Child Operations
+# 3. CHILD OPERATIONS & PARAMETER DATA MODELS
 # ==============================================================================
 
 @dataclass
@@ -139,6 +113,17 @@ class AdvancedMachiningParams:
     z_safe: float = 5.0
     micro_lift_z: float = 0.25
 
+# Reusable standard advanced field sets
+STANDARD_ROUGH_ADVANCED: List[FieldDef] = [
+    FieldDef("spindle_rpm",    label="Spindle RPM",      field_type=FieldType.NUMBER, default=12000,  width=InputWidth.NORMAL, show_stepper=False),
+    FieldDef("feed_rough",     label="Rough Feed",       field_type=FieldType.NUMBER, default=1200.0, width=InputWidth.NORMAL),
+    FieldDef("feed_finish",    label="Finish Feed",      field_type=FieldType.NUMBER, default=800.0,  width=InputWidth.NORMAL),
+    FieldDef("feed_plunge",    label="Plunge Feed",      field_type=FieldType.NUMBER, default=300.0,  width=InputWidth.NORMAL),
+    FieldDef("z_stepdown",     label="Z Stepdown",       field_type=FieldType.NUMBER, default=3.0,    width=InputWidth.NORMAL),
+    FieldDef("ramp_angle_deg", label="Helical Ramp (°)", field_type=FieldType.NUMBER, default=3.0,    width=InputWidth.NORMAL),
+    FieldDef("z_safe",         label="Safe Z",           field_type=FieldType.NUMBER, default=5.0,    width=InputWidth.NORMAL),
+]
+
 @dataclass
 class FixtureChild:
     """Child 1: Tracks keep-out fixtures and clamps separately."""
@@ -147,7 +132,6 @@ class FixtureChild:
     keepout_margin: float = 1.0
     is_expanded: bool = True
 
-    # Raw CAD data and geometric extents for the fixture face
     raw_fixture_data: Optional[Dict[str, Any]] = None
     min_x: float = 0.0
     min_y: float = 0.0
@@ -155,18 +139,15 @@ class FixtureChild:
     max_y: float = 0.0
     z_top: float = 0.0
 
-    # Raw CAD data and max Z for clamps
     raw_clamps_data: Optional[Dict[str, Any]] = None
     clamp_z_max: float = 0.0
 
     @property
     def polygons(self) -> List[List[Tuple[float, float]]]:
-        """Combines all fixtures and clamps for collision detection and toolpath planning."""
         return self.fixtures + self.clamps
 
     @polygons.setter
     def polygons(self, value: List[List[Tuple[float, float]]]) -> None:
-        """Backward-compatible setter: assigns incoming polygons to clamps."""
         self.clamps = value
 
     def to_command_string(self) -> str:
@@ -185,6 +166,7 @@ class PocketChild:
     tool_radius: float = 3.0
     stock_allowance: float = 0.2
     stepover: float = 1.5
+    min_spiral_rad = 2.5
     cut_mode: str = "climb"
     is_expanded: bool = True
     advanced: AdvancedMachiningParams = field(default_factory=AdvancedMachiningParams)
@@ -241,7 +223,7 @@ class FinishWallChild:
 MachiningChild = Union[PocketChild, CornerPeelChild, FinishWallChild]
 
 # ==============================================================================
-# 2. PARENT FACE SETUP MODEL
+# 4. PARENT FACE SETUP MODEL
 # ==============================================================================
 
 @dataclass
@@ -259,16 +241,14 @@ class FaceSetupParent:
     outer_loop_count: int = 1
     island_loop_count: int = 2
     is_expanded: bool = True
-    ref_origin: Union[str | None] = RefOrigin.NONE
-    custom_ref_pt: tuple[float, float] = (0, 0)
-    # Reference origin tracking placeholders
-    origin_pt: Tuple[float, float] = (0.0, 0.0)      # Calculated zero point (X0, Y0)
-    origin_offset: Tuple[float, float] = (0.0, 0.0)  # Translation delta (-X0, -Y0)
+    ref_origin: Optional[str] = RefOrigin.NONE
+    custom_ref_pt: Tuple[float, float] = (0.0, 0.0)
+    origin_pt: Tuple[float, float] = (0.0, 0.0)
+    origin_offset: Tuple[float, float] = (0.0, 0.0)
 
-    # Reserved slots for Alibre CAD integration
-    raw_cad_data: Optional[Dict[str, Any]] = None # List[Dict[str, Any]],
+    raw_cad_data: Optional[Dict[str, Any]] = None
     rotated_cad_data: Optional[Dict[str, Any]] = None
-    loopList: Union[list[dict[str, Any]], None] = None
+    loopList: Optional[List[Dict[str, Any]]] = None
     segments: List[Union[Line, Arc]] = field(default_factory=list)
     selected_edge_ref: Optional[str] = None
 
@@ -284,6 +264,147 @@ class FaceSetupParent:
         for child in self.machining_children:
             lines.append(child.to_command_string())
         return "\n".join(lines)
+
+# ==============================================================================
+# 5. ACTION CALLBACKS & TEMPLATE REGISTRY
+# ==============================================================================
+
+def run_pocket_cam(parent: FaceSetupParent, child: PocketChild) -> None:
+    print(f"Executing custom CAM generator for {child.op_name}...")
+    loopList = parent.loopList
+    if loopList is None:
+        ui.notify("No CAD loops available for pocketing!", color="warning")
+        return
+
+    print("loops")
+    for loop in loopList:
+        print()
+        print(format_points_only(jsonPretty(loop, indent=2)))
+    print("***")
+    stdout.flush()
+
+    pocketInfo = sortPockets(loopList)
+    if not pocketInfo:
+        ui.notify("No pocket loops detected!", color="warning")
+        return
+
+    ui.notify(f"Calculating {child.op_name}...", color="positive")
+
+    all_master_moves: List[PathSegment] = []    
+
+    clear = True
+    for pocketLoop, islandLoops in pocketInfo:
+        print("\npocket loop\n", format_points_only(jsonPretty(pocketLoop, indent=2)))
+        print("\nisland loop\n", format_points_only(jsonPretty(islandLoops, indent=2)))
+
+        pocket_points = pocketLoop["points"]
+        # direct_islands = [islandLoop["points"] for islandLoop in islandLoops]
+        direct_islands = []
+        for islandLoop in islandLoops:
+            holeList = islandLoop["points"]
+            direct_islands.append(holeList)
+
+        poly_finish, center_spirals, peel_moves, total_swept, master_moves = \
+            plan_hsm_pocket(
+                raw_outer=pocket_points,
+                raw_holes=direct_islands,
+                tool_radius=child.tool_radius,
+                stock_allowance=child.stock_allowance,
+                stepover=child.stepover,
+                cut_mode=child.cut_mode,
+                min_spiral_radius=child.min_spiral_rad,
+                retract_between_trains=False,  # False = stay low at micro_lift_z; True = jump to Z_safe
+            )
+
+        all_master_moves.extend(master_moves)
+
+        plot_hsm_pocket(
+            raw_outer=pocket_points,
+            poly_finish=poly_finish,
+            center_spirals=center_spirals,
+            peel_moves=peel_moves,
+            total_swept=total_swept,
+            raw_holes=direct_islands,
+            cut_mode="climb",
+            show_legend=False,
+            fig=state.cam_plot.figure if state.cam_plot else None,
+            clear_fig=clear
+        )
+        clear = False
+
+    # 2. Tell NiceGUI to push the drawn figure to the browser
+    if state.cam_plot:
+        state.cam_plot.update()
+
+    # 3. Automatically switch to the "CAM Verification" tab
+    if state.tabs and state.tab_cam:
+        state.tabs.set_value(state.tab_cam)
+
+    # 4. Export G-code from master_moves
+    gcode = generate_gcode(
+        master_moves=all_master_moves,
+        z_top=0.0,
+        z_bottom=-4.0,
+        z_stepdown=2.0,
+        z_safe=5.0,
+        feed_rough=1000.0,
+        feed_finish=600.0,
+        feed_plunge=250.0,
+        spindle_rpm=12000,
+        enable_arc_fitting=True,       # True = emit G2/G3 arcs; False = emit raw G1 segments
+        arc_tolerance=0.005,
+        output_file="pocket_test.nc",
+    )
+    print(f"Generated {len(gcode.splitlines())} lines of G-code across {len(pocketInfo)} pocket(s).")
+
+POCKET_TEMPLATE = OpTemplate(
+    op_type=OpType.POCKET,
+    title="HSM Pocket",
+    color=CardColor.POCKET,
+    child_cls=PocketChild,
+    fields=[
+        FieldDef("tool_radius",     label="Tool R",     field_type=FieldType.NUMBER, default=3.0,           width=InputWidth.COMPACT),
+        FieldDef("stepover",        label="Step",       field_type=FieldType.NUMBER, default=1.5,           width=InputWidth.COMPACT),
+        FieldDef("stock_allowance", label="F Allow",    field_type=FieldType.NUMBER, default=0.2,           width=InputWidth.COMPACT),
+        FieldDef("min_spiral_rad",  label="Spiral R",   field_type=FieldType.NUMBER, default=2.5,           width=InputWidth.COMPACT),
+        FieldDef("cut_mode",        label="Mode",       field_type=FieldType.SELECT, default=CutMode.CLIMB, width=InputWidth.WIDE,
+                 options=[CutMode.CLIMB, CutMode.ZIGZAG]),
+    ],
+    advanced_fields=STANDARD_ROUGH_ADVANCED,
+    actions=[
+        ActionDef("gen_gcode", label="G-Code", color="positive", icon="play_arrow", callback=run_pocket_cam),
+    ],
+)
+
+CORNER_PEEL_TEMPLATE = OpTemplate(
+    op_type=OpType.CORNER_PEEL,
+    title="Corner Peel",
+    color=CardColor.CORNER_PEEL,
+    child_cls=CornerPeelChild,
+    fields=[
+        FieldDef("tool_radius",     label="Tool R",  field_type=FieldType.NUMBER, default=3.0,           width=InputWidth.COMPACT),
+        FieldDef("stepover",        label="Step",    field_type=FieldType.NUMBER, default=1.2,           width=InputWidth.COMPACT),
+        FieldDef("cut_mode",        label="Mode",    field_type=FieldType.SELECT, default=CutMode.CLIMB, width=InputWidth.WIDE,
+                 options=[CutMode.CLIMB, CutMode.ZIGZAG]),
+    ],
+    advanced_fields=STANDARD_ROUGH_ADVANCED,
+    actions=[
+        ActionDef("use_picked_edge", label="Use Picked Edge", color="warning", icon="touch_app"),
+    ],
+)
+
+OP_TEMPLATES: Dict[str, OpTemplate] = {
+    OpType.POCKET: POCKET_TEMPLATE,
+    OpType.CORNER_PEEL: CORNER_PEEL_TEMPLATE,
+}
+
+OP_CLASS_TO_TEMPLATE: Dict[type, OpTemplate] = {
+    tmpl.child_cls: tmpl for tmpl in OP_TEMPLATES.values()
+}
+
+OP_CLASS_MAP: Dict[str, Any] = {
+    op_type: tmpl.child_cls for op_type, tmpl in OP_TEMPLATES.items()
+}
 
 # ==============================================================================
 # 3. CAD REPRESENTATION & APPLICATION STATE
@@ -304,6 +425,12 @@ class AppState:
         self.cad_edges: List[CadEdge] = []
         self.selected_edge_id: Optional[int] = None
         self.status_message: str = "Ready. Query Alibre or adjust operations."
+
+        # UI Element handles for action callbacks
+        self.cam_plot: Any = None
+        self.tabs: Any = None
+        self.tab_cam: Any = None
+        self.tab_cad: Any = None
 
         self.load_mock_cad_face()
 
@@ -405,8 +532,7 @@ def derive_parent_geometry(parent: FaceSetupParent) -> None:
     parent.rotated_cad_data = translated_payload
 
     try:
-        grouped_segments, loopList = jsonToInternal(translated_payload)
-        parent.loopList = loopList
+        grouped_segments=  jsonToInternal(translated_payload)
         flat_segments: List[Union[Line, Arc]] = []
         for loop in grouped_segments:
             flat_segments.extend(loop)
@@ -415,7 +541,7 @@ def derive_parent_geometry(parent: FaceSetupParent) -> None:
         print(f"Error parsing Alibre geometry: {err}")
         parent.segments = []
 
-    addPoints(translated_payload)
+    parent.loopList = addPoints(translated_payload, True)
     print("\nrotated and translated cad data")
     print(jsonPretty(parent.rotated_cad_data))
     print("***")
@@ -455,6 +581,10 @@ def derive_parent_geometry(parent: FaceSetupParent) -> None:
     if parent.fixture_child.raw_clamps_data:
         derive_clamps_geometry(parent)
 
+    # Automatically switch right pane to CAD & Fixtures tab
+    if hasattr(state, "tabs") and state.tabs and hasattr(state, "tab_cad") and state.tab_cad:
+        state.tabs.set_value(state.tab_cad)        
+
     # --- cam_gui.py: attach_cad_face_to_parent ---
 def attach_cad_face_to_parent(
     parent: FaceSetupParent,
@@ -480,21 +610,6 @@ def attach_cad_face_to_parent(
     parent.raw_cad_data = entities_payload
     if part_name is not None:
         parent.part_name = part_name
-
-    # 3 Convert all faces/loops to internal Line/Arc entities
-    # try:
-    #     # +++ JsonToInternal adds "points" containing a list of points to each edge
-    #     grouped_segments, loopList = jsonToInternal(entities_payload)
-    #     #reveal_type(grouped_segments)
-    #     #reveal_type(loopList)
-    #     parent.loopList = loopList
-    #     flat_segments: List[Union[Line, Arc]] = []
-    #     for loop in grouped_segments:
-    #         flat_segments.extend(loop)
-    #     parent.segments = flat_segments
-    # except Exception as err:
-    #     print(f"Error parsing Alibre geometry: {err}")
-    #     parent.segments = []
 
     # 4. Derive segments and loopList for active setup
     derive_parent_geometry(parent)
@@ -563,17 +678,21 @@ def get_setup_reference_point(
     if parent.ref_origin == RefOrigin.CUSTOM:
         return parent.custom_ref_pt
 
-    # 3. Use fixture reference bounds if present, otherwise use rotated part bounds
-    bounds: Optional[Tuple[float, float, float, float]] = None
+    bounds: Tuple[float, float, float, float] = (
+        parent.min_x, parent.max_x, parent.min_y, parent.max_y)
+
     if parent.fixture_child.raw_fixture_data:
-        rotated_fc = rotate_cad_payload(parent.fixture_child.raw_fixture_data, parent.rotation_deg)
-        bounds = get_payload_bounds(rotated_fc)
-
-    if bounds is None and rotated_part_payload:
-        bounds = get_payload_bounds(rotated_part_payload)
-
-    if bounds is None:
-        bounds = (parent.min_x, parent.max_x, parent.min_y, parent.max_y)
+        rotated_fc = rotate_cad_payload(
+            parent.fixture_child.raw_fixture_data,
+            parent.rotation_deg
+        )
+        fc_bounds = get_payload_bounds(rotated_fc)
+        if fc_bounds is not None:
+            bounds = fc_bounds
+    elif rotated_part_payload:
+        part_bounds = get_payload_bounds(rotated_part_payload)
+        if part_bounds is not None:
+            bounds = part_bounds
 
     min_x, max_x, min_y, max_y = bounds
 
@@ -680,7 +799,7 @@ def derive_fixture_geometry(parent: FaceSetupParent) -> None:
 def add_cad_to_fixture_child(
     parent: FaceSetupParent,
     cad_json: Union[Dict[str, Any], List[Dict[str, Any]]],
-    part_name: Optional[str] = None,
+    # part_name: Optional[str] = None,
 ) -> None:
     """Normalizes CAD JSON, stores pristine raw fixture data, and derives geometry."""
     if isinstance(cad_json, list):
@@ -757,7 +876,7 @@ def derive_clamps_geometry(parent: FaceSetupParent) -> None:
 def add_clamps_to_fixture_child(
     parent: FaceSetupParent,
     cad_json: Union[Dict[str, Any], List[Dict[str, Any]]],
-    part_name: Optional[str] = None,
+    # part_name: Optional[str] = None,
 ) -> None:
     """Stores pristine raw clamp CAD data and derives rotated polygons and max Z."""
     if isinstance(cad_json, list):
@@ -780,8 +899,7 @@ def add_clamps_to_fixture_child(
 # ==============================================================================
 # 4. PLOTLY CAD FIGURE
 # ==============================================================================
-# --- cam_gui.py: build_plotly_figure ---
-# --- cam_gui.py: replace build_plotly_figure() ---
+
 def build_plotly_figure() -> go.Figure:
     fig = go.Figure()
     parent = state.active_parent
@@ -987,12 +1105,6 @@ def update_cam_plot(fig: plt.Figure) -> None:
 # ==============================================================================
 # 5. JOB SERIALIZATION & PERSISTENCE (SAVE / RESTORE)
 # ==============================================================================
-
-OP_CLASS_MAP: Dict[str, Any] = {
-    OpType.POCKET: PocketChild,
-    OpType.CORNER_PEEL: CornerPeelChild,
-    OpType.FINISH_WALL: FinishWallChild,
-}
 
 def serialize_child(child: MachiningChild) -> Dict[str, Any]:
     """Converts any machining child into a clean dictionary."""
@@ -1306,9 +1418,12 @@ def main_page() -> None:
                     ui.button("+ Face Setup", on_click=lambda: add_parent_face()).props("dense outline size=sm color=primary icon=add")
 
                     with ui.dropdown_button("+ Add Pass", icon="playlist_add").props("dense outline size=sm color=secondary"):
-                        ui.item("HSM Pocket", on_click=lambda: add_pass_to_active(PocketChild()))
-                        ui.item("Corner Peel", on_click=lambda: add_pass_to_active(CornerPeelChild(target_edge_id=state.selected_edge_id)))
-                        ui.item("Finish Wall", on_click=lambda: add_pass_to_active(FinishWallChild()))
+                        with ui.dropdown_button("+ Add Pass", icon="playlist_add").props("dense outline size=sm color=secondary"):
+                            for tmpl in OP_TEMPLATES.values():
+                                ui.item(tmpl.title, on_click=lambda t=tmpl: add_pass_to_active(t.child_cls()))
+                        # ui.item("HSM Pocket", on_click=lambda: add_pass_to_active(PocketChild()))
+                        # ui.item("Corner Peel", on_click=lambda: add_pass_to_active(CornerPeelChild(target_edge_id=state.selected_edge_id)))
+                        # ui.item("Finish Wall", on_click=lambda: add_pass_to_active(FinishWallChild()))
 
             # Scrolling Container for Parents & Children Cards
             with ui.scroll_area().classes("w-full grow q-mt-sm pr-2"):
@@ -1323,6 +1438,10 @@ def main_page() -> None:
                 tab_cad = ui.tab("CAD & Fixtures (Plotly)", icon="draw")
                 tab_cam = ui.tab("CAM Verification", icon="route")
                 tab_code = ui.tab("Command File & G-Code", icon="code")
+
+            state.tabs = tabs
+            state.tab_cam = tab_cam
+            state.tab_cad = tab_cad
 
             with ui.tab_panels(tabs, value=tab_cad).classes("w-full grow bg-transparent p-0"):
 
@@ -1356,6 +1475,7 @@ def main_page() -> None:
                 with ui.tab_panel(tab_cam).classes("w-full h-full p-0 flex flex-col"):
                     cam_plot = ui.matplotlib(figsize=(6, 4)).classes("w-full grow shadow-sm rounded-borders")
                     cam_fig_internal = cam_plot.figure
+                    state.cam_plot = cam_plot
 
                 # TAB 3: Script Output
                 with ui.tab_panel(tab_code).classes("w-full h-full p-0 flex flex-col gap-2"):
@@ -1536,12 +1656,12 @@ def main_page() -> None:
             children.insert(new_idx, item)
             refresh_ui()
 
-    def assign_edge_to_child(child: CornerPeelChild) -> None:
-        if state.selected_edge_id is None:
-            ui.notify("Please click an edge in the CAD view first!", color="warning", position="top")
-            return
-        child.target_edge_id = state.selected_edge_id
-        refresh_ui()
+    # def assign_edge_to_child(child: CornerPeelChild) -> None:
+    #     if state.selected_edge_id is None:
+    #         ui.notify("Please click an edge in the CAD view first!", color="warning", position="top")
+    #         return
+    #     child.target_edge_id = state.selected_edge_id
+    #     refresh_ui()
 
     def execute_alibre_action(action: str) -> None:
         resp = callAlibreDLL(action)
@@ -1594,7 +1714,7 @@ def main_page() -> None:
 
         elif action == GET_FIXTURE:
             if cad_data:
-                add_cad_to_fixture_child(p, cad_data, part_name)
+                add_cad_to_fixture_child(p, cad_data)
             else:
                 # Load static or vise fixture boundaries into fixtures list
                 vise_poly = [(0.0, -15.0), (100.0, -15.0), (100.0, 0.0), (0.0, 0.0)]
@@ -1623,7 +1743,7 @@ def main_page() -> None:
                     if  t == "LINE":
                         p0 = val["p1"][0:2]
                         p1 = val["p2"][0:2]
-                        if p0[0] - p1[0] < MIN_D and p0[1] - p1[1] < MIN_D:
+                        if p0[0] - p1[0] < MIN_DIST and p0[1] - p1[1] < MIN_DIST:
                             ref = Point(p0[0], p0[1])
                             break
                         lines.append((Line(p0, p1)))
@@ -1632,9 +1752,9 @@ def main_page() -> None:
                 if len(lines) == 2:
                     l0 = lines[0]
                     l1 = lines[1]
-                    if hypot(l0.p0.x - l1.p1.x, l0.p0.y - l1.p1.y) < MIN_D:
+                    if hypot(l0.p0.x - l1.p1.x, l0.p0.y - l1.p1.y) < MIN_DIST:
                         ref = l0.p0
-                    elif hypot(l1.p0.x - l0.p1.x, l1.p0.y - l0.p1.y) < MIN_D:
+                    elif hypot(l1.p0.x - l0.p1.x, l1.p0.y - l0.p1.y) < MIN_DIST:
                         ref = l1.p1
                 elif center is not None:
                     ref = center
@@ -1658,43 +1778,11 @@ def main_page() -> None:
 
         status_label.text = state.status_message
         ui.notify(state.status_message, color="positive", position="top-right")
+
+        # Automatically switch to CAD & Fixtures tab
+        if state.tabs and state.tab_cad:
+            state.tabs.set_value(state.tab_cad)
         refresh_ui()
-
-    # --------------------------------------------------------------------------
-    # MODAL DIALOG: Advanced Machining Settings
-    # --------------------------------------------------------------------------
-    def open_advanced_dialog(child: Union[PocketChild, CornerPeelChild], idx: int) -> None:
-        adv = child.advanced
-        with ui.dialog() as dialog, ui.card().classes("w-96 bg-zinc-900 border border-zinc-700 p-4"):
-            ui.label(f"Advanced Machining: Child #{idx + 2}").classes("text-subtitle1 font-bold text-zinc-100")
-
-            def update_adv_float(attr: str, val: float) -> None:
-                setattr(adv, attr, val)
-
-            def update_adv_int(attr: str, val: int) -> None:
-                setattr(adv, attr, val)
-
-            with ui.column().classes("w-full gap-2 q-my-sm"):
-                ui.label("Speeds & Feeds").classes("text-caption font-bold text-zinc-400")
-                ui.number("Spindle RPM", value=adv.spindle_rpm, on_change=lambda e: update_adv_int("spindle_rpm", int(e.value or 0))).props("dense outlined dark")
-                ui.number("Rough Feed (mm/min)", value=adv.feed_rough, on_change=lambda e: update_adv_float("feed_rough", float(e.value or 0.0))).props("dense outlined dark")
-                ui.number("Finish Feed (mm/min)", value=adv.feed_finish, on_change=lambda e: update_adv_float("feed_finish", float(e.value or 0.0))).props("dense outlined dark")
-                ui.number("Plunge Feed (mm/min)", value=adv.feed_plunge, on_change=lambda e: update_adv_float("feed_plunge", float(e.value or 0.0))).props("dense outlined dark")
-
-                ui.separator().classes("bg-zinc-800 q-my-xs")
-                ui.label("Depths & Clearance").classes("text-caption font-bold text-zinc-400")
-                ui.number("Z Stepdown (mm)", value=adv.z_stepdown, on_change=lambda e: update_adv_float("z_stepdown", float(e.value or 0.0))).props("dense outlined dark")
-                ui.number("Helical Ramp (deg)", value=adv.ramp_angle_deg, on_change=lambda e: update_adv_float("ramp_angle_deg", float(e.value or 0.0))).props("dense outlined dark")
-                ui.number("Safe Z Clearance (mm)", value=adv.z_safe, on_change=lambda e: update_adv_float("z_safe", float(e.value or 0.0))).props("dense outlined dark")
-
-            def on_dialog_done() -> None:
-                dialog.close()
-                refresh_ui()
-
-            with ui.row().classes("w-full justify-end q-mt-md"):
-                ui.button("Done", on_click=on_dialog_done).props("dense color=primary")
-
-        dialog.open()
 
     # --------------------------------------------------------------------------
     # RENDER PARENT FACE SETUP & NESTED CHILDREN
@@ -1813,13 +1901,9 @@ def main_page() -> None:
                 with ui.column().classes("w-full gap-2 q-mt-xs pl-3 border-l-2 border-indigo-500/30"):
                     render_fixture_child_card(p.fixture_child)
                     for m_idx, child in enumerate(p.machining_children):
-                        # render_machining_child_card(p, m_idx, child)
-                        if isinstance(child, PocketChild):
-                            # Test the new table-driven generator!
-                            render_generic_child_card(p, m_idx, child, POCKET_TEMPLATE)
-                        else:
-                            # Keep the old generator untouched for everything else
-                            render_machining_child_card(p, m_idx, child)
+                        tmp = OP_CLASS_TO_TEMPLATE.get(type(child))
+                        if tmp is not None:
+                            render_generic_child_card(p, m_idx, child, tmp)
 
     def render_fixture_child_card(fc: FixtureChild) -> None:
         with ui.card().classes("w-full bg-zinc-900 border border-red-500/50 rounded q-pa-xs"):
@@ -1912,10 +1996,14 @@ def main_page() -> None:
 
                     # 4. Custom Action Buttons
                     for action in template.actions:
-                        ui.button(
-                            action.label,
-                            on_click=lambda c=child, a_id=action.action_id: handle_child_action(parent, c, a_id)
-                        ).props(f"dense outline size=xs color={action.color} icon={action.icon or ''}")
+                        def on_action_click(act: ActionDef = action, p: FaceSetupParent = parent, c: MachiningChild = child) -> None:
+                            if act.callback is not None:
+                                act.callback(p, c)
+                            else:
+                                handle_child_action(p, c, act.action_id)
+
+                        ui.button(action.label, on_click=on_action_click).props \
+                            (f"dense outline size=xs color={action.color} icon={action.icon or ''}")
 
                     # 5. Advanced Settings Button
                     if template.advanced_fields:
@@ -1971,26 +2059,16 @@ def main_page() -> None:
         ) -> None:
             """Centralized action router for template action buttons."""
             if action_id == "gen_gcode":
-                # Hook into your G-code generator here!
                 # +++
-                # reveal_type(cam_fig_internal)
-                # camTest(parent.loopList, cam_fig_internal)
                 ui.notify(
                     f"Generating G-Code for {rChile.__class__.__name__}...",
-                    color="positive"
-                )
-                # Example: pass parent & child to your generator
-                # nc_text = generate_gcode(...)
-                # script_area.value = nc_text
-                # tabs.set_value(tab_code) # switches to code tab to show result
-                # refresh_ui()
+                    color="positive")
 
                 # 1. Draw your CAM toolpath directly onto the figure
                 if rParent.rotated_cad_data is not None:
                     rParent.loopList = addPoints(rParent.rotated_cad_data)
                 else:
                     rParent.loopList = addPoints(rParent.raw_cad_data)
-                camTest(rParent.loopList, cam_fig_internal)
 
                 # 2. Tell the Matplotlib element to redraw in browser
                 cam_plot.update()
@@ -2013,58 +2091,6 @@ def main_page() -> None:
                     )
                     refresh_ui()
 
-    def render_machining_child_card(parent: FaceSetupParent, idx: int, child: MachiningChild) -> None:
-        child_num = idx + 2
-        with ui.card().classes("w-full bg-zinc-950 border border-zinc-800 rounded q-pa-xs"):
-
-            with ui.row().classes("w-full items-center justify-between no-wrap q-px-xs"):
-                with ui.row().classes("items-center gap-1 cursor-pointer grow").on(
-                    'click', lambda c=child: toggle_child_expanded(c)
-                ):
-                    ui.icon("expand_more" if child.is_expanded else "chevron_right", color="grey").classes("text-xs")
-
-                    if isinstance(child, PocketChild):
-                        label = f"CHILD {child_num}: HSM Pocket"
-                        color = "text-emerald-400"
-                    elif isinstance(child, CornerPeelChild):
-                        label = f"CHILD {child_num}: Corner Peel"
-                        color = "text-amber-400"
-                    elif isinstance(child, FinishWallChild):
-                        label = f"CHILD {child_num}: Finish Wall"
-                        color = "text-green-400"
-
-                    ui.label(label).classes(f"text-xs font-bold {color}")
-                    if not child.is_expanded:
-                        ui.label(f"— {child.summary_text()}").classes("text-xs text-zinc-400 truncate")
-
-                # Move Child & Delete Child (With Confirmation)
-                with ui.row().classes("items-center gap-1 shrink-0"):
-                    ui.button("▲", on_click=lambda p_obj=parent, i=idx: move_child(p_obj, i, -1)).props("dense flat round size=xs")
-                    ui.button("▼", on_click=lambda p_obj=parent, i=idx: move_child(p_obj, i, 1)).props("dense flat round size=xs")
-                    ui.button("✕", on_click=lambda p_obj=parent, i=idx: request_delete_child(p_obj, i)).props("dense flat round size=xs color=red")
-
-            if child.is_expanded:
-                with ui.row().classes("w-full gap-2 items-center q-px-xs q-py-xs border-t border-zinc-900"):
-                    if isinstance(child, PocketChild):
-                        ui.number("Tool R", value=child.tool_radius, on_change=lambda e, c=child: on_child_param_change(c, "tool_radius", float(e.value or 0.0))).classes("w-16").props("dense outlined dark")
-                        ui.number("Stepover", value=child.stepover, on_change=lambda e, c=child: on_child_param_change(c, "stepover", float(e.value or 0.0))).classes("w-16").props("dense outlined dark")
-                        ui.number("Wall Stock", value=child.stock_allowance, on_change=lambda e, c=child: on_child_param_change(c, "stock_allowance", float(e.value or 0.0))).classes("w-16").props("dense outlined dark")
-                        ui.select(["climb", "zigzag"], value=child.cut_mode, label="Mode", on_change=lambda e, c=child: on_child_param_change(c, "cut_mode", str(e.value))).classes("w-20").props("dense outlined dark")
-                        ui.button("⚙ Advanced", on_click=lambda c=child, i=idx: open_advanced_dialog(c, i)).props("dense outline size=xs color=primary")
-
-                    elif isinstance(child, CornerPeelChild):
-                        ui.number("Tool R", value=child.tool_radius, on_change=lambda e, c=child: on_child_param_change(c, "tool_radius", float(e.value or 0.0))).classes("w-16").props("dense outlined dark")
-                        ui.number("Stepover", value=child.stepover, on_change=lambda e, c=child: on_child_param_change(c, "stepover", float(e.value or 0.0))).classes("w-16").props("dense outlined dark")
-                        ui.select(["climb", "zigzag"], value=child.cut_mode, label="Mode", on_change=lambda e, c=child: on_child_param_change(c, "cut_mode", str(e.value))).classes("w-20").props("dense outlined dark")
-                        ui.button("Use Picked Edge", on_click=lambda c=child: assign_edge_to_child(c)).props("dense outline size=xs color=warning icon=touch_app")
-                        ui.button("⚙ Advanced", on_click=lambda c=child, i=idx: open_advanced_dialog(c, i)).props("dense outline size=xs color=primary")
-
-                    elif isinstance(child, FinishWallChild):
-                        ui.number("Tool R", value=child.tool_radius, on_change=lambda e, c=child: on_child_param_change(c, "tool_radius", float(e.value or 0.0))).classes("w-20").props("dense outlined dark")
-                        ui.number("Feed", value=child.feed_finish, on_change=lambda e, c=child: on_child_param_change(c, "feed_finish", float(e.value or 0.0))).classes("w-20").props("dense outlined dark")
-                        ui.number("RPM", value=child.spindle_rpm, on_change=lambda e, c=child: on_child_param_change(c, "spindle_rpm", int(e.value or 0.0))).classes("w-20").props("dense outlined dark")
-
-    # Initial Render
     refresh_ui()
 
 # Server runs on Port 8084
