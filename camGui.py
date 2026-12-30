@@ -37,9 +37,10 @@ class OpType:
     FINISH_WALL = "FINISH_WALL"
 
 class FieldType:
-    NUMBER = "number"
-    SELECT = "select"
-    TEXT   = "text"
+    NUMBER   = "number"
+    SELECT   = "select"
+    TEXT     = "text"
+    TEXTAREA = "textarea"
 
 class CardColor:
     POCKET      = "text-emerald-400"
@@ -64,6 +65,8 @@ class RefOrigin:
     LOWER_RIGHT = "Lower Right"
     CENTER      = "Center"
     CUSTOM      = "Custom"
+
+WCS_OPTIONS = ["G54", "G55", "G56", "G57", "G58", "G59"]
 
 # ==============================================================================
 # 2. SCHEMA / TEMPLATE DEFINITIONS
@@ -112,16 +115,18 @@ class AdvancedMachiningParams:
     z_stepdown: float = 3.0
     z_safe: float = 5.0
     micro_lift_z: float = 0.25
+    custom_gcode: str = ""
 
 # Reusable standard advanced field sets
 STANDARD_ROUGH_ADVANCED: List[FieldDef] = [
-    FieldDef("spindle_rpm",    label="Spindle RPM",      field_type=FieldType.NUMBER, default=12000,  width=InputWidth.NORMAL, show_stepper=False),
-    FieldDef("feed_rough",     label="Rough Feed",       field_type=FieldType.NUMBER, default=1200.0, width=InputWidth.NORMAL),
-    FieldDef("feed_finish",    label="Finish Feed",      field_type=FieldType.NUMBER, default=800.0,  width=InputWidth.NORMAL),
-    FieldDef("feed_plunge",    label="Plunge Feed",      field_type=FieldType.NUMBER, default=300.0,  width=InputWidth.NORMAL),
-    FieldDef("z_stepdown",     label="Z Stepdown",       field_type=FieldType.NUMBER, default=3.0,    width=InputWidth.NORMAL),
-    FieldDef("ramp_angle_deg", label="Helical Ramp (°)", field_type=FieldType.NUMBER, default=3.0,    width=InputWidth.NORMAL),
-    FieldDef("z_safe",         label="Safe Z",           field_type=FieldType.NUMBER, default=5.0,    width=InputWidth.NORMAL),
+    FieldDef("spindle_rpm",    label="Spindle RPM",      field_type=FieldType.NUMBER,   default=12000,  width=InputWidth.NORMAL, show_stepper=False),
+    FieldDef("feed_rough",     label="Rough Feed",       field_type=FieldType.NUMBER,   default=1200.0, width=InputWidth.NORMAL),
+    FieldDef("feed_finish",    label="Finish Feed",      field_type=FieldType.NUMBER,   default=800.0,  width=InputWidth.NORMAL),
+    FieldDef("feed_plunge",    label="Plunge Feed",      field_type=FieldType.NUMBER,   default=300.0,  width=InputWidth.NORMAL),
+    FieldDef("z_stepdown",     label="Z Stepdown",       field_type=FieldType.NUMBER,   default=3.0,    width=InputWidth.NORMAL),
+    FieldDef("ramp_angle_deg", label="Helical Ramp (°)", field_type=FieldType.NUMBER,   default=3.0,    width=InputWidth.NORMAL),
+    FieldDef("z_safe",         label="Safe Z",           field_type=FieldType.NUMBER,   default=5.0,    width=InputWidth.NORMAL),
+    FieldDef("custom_gcode",   label="Custom G-Code",    field_type=FieldType.TEXTAREA, default="",     width="w-full"),
 ]
 
 @dataclass
@@ -186,6 +191,8 @@ class CornerPeelChild:
     """Machining Child: Constant-engagement edge/corner peeling."""
     op_name: str = ""
     target_edge_id: Optional[int] = None
+    selected_edges: List[str] = field(default_factory=list)
+    selected_segments: List[Dict[str, Any]] = field(default_factory=list)    
     tool_radius: float = 3.0
     stock_allowance: float = 0.2
     stepover: float = 1.2
@@ -193,17 +200,30 @@ class CornerPeelChild:
     is_expanded: bool = True
     advanced: AdvancedMachiningParams = field(default_factory=AdvancedMachiningParams)
 
+    # def to_command_string(self) -> str:
+    #     edge_tag = f"E{self.target_edge_id}" if self.target_edge_id is not None else "NONE"
+    #     return (
+    #         f"  CORNER_PEEL edge={edge_tag} tool_r={self.tool_radius:.2f} "
+    #         f"stepover={self.stepover:.2f} mode={self.cut_mode} "
+    #         f"RPM={self.advanced.spindle_rpm} F_ROUGH={self.advanced.feed_rough:.0f}"
+    #     )
+
+    # def summary_text(self) -> str:
+    #     edge_tag = f"Edge #{self.target_edge_id}" if self.target_edge_id is not None else "No Edge"
+    #     return f"{edge_tag}, R={self.tool_radius:.1f}mm, {self.cut_mode}"
+
     def to_command_string(self) -> str:
-        edge_tag = f"E{self.target_edge_id}" if self.target_edge_id is not None else "NONE"
+        edges_str = ",".join(self.selected_edges) if self.selected_edges else "NONE"
         return (
-            f"  CORNER_PEEL edge={edge_tag} tool_r={self.tool_radius:.2f} "
+            f"  CORNER_PEEL edges=[{edges_str}] tool_r={self.tool_radius:.2f} "
             f"stepover={self.stepover:.2f} mode={self.cut_mode} "
             f"RPM={self.advanced.spindle_rpm} F_ROUGH={self.advanced.feed_rough:.0f}"
         )
 
     def summary_text(self) -> str:
-        edge_tag = f"Edge #{self.target_edge_id}" if self.target_edge_id is not None else "No Edge"
-        return f"{edge_tag}, R={self.tool_radius:.1f}mm, {self.cut_mode}"
+        cnt = len(self.selected_edges)
+        edge_summary = f"{cnt} Edge(s)" if cnt > 0 else "No Edges"
+        return f"{edge_summary}, R={self.tool_radius:.1f}mm, {self.cut_mode}"    
 
 @dataclass
 class FinishWallChild:
@@ -222,6 +242,49 @@ class FinishWallChild:
 
 MachiningChild = Union[PocketChild, CornerPeelChild, FinishWallChild]
 
+def serialize_segment(seg: Union[Line, Arc]) -> Dict[str, Any]:
+    """Serializes a Line or Arc segment to a dictionary in machine coordinates."""
+    p0x = round(float(seg.p0.x if hasattr(seg.p0, "x") else seg.p0[0]), 4)
+    p0y = round(float(seg.p0.y if hasattr(seg.p0, "y") else seg.p0[1]), 4)
+    p1x = round(float(seg.p1.x if hasattr(seg.p1, "x") else seg.p1[0]), 4)
+    p1y = round(float(seg.p1.y if hasattr(seg.p1, "y") else seg.p1[1]), 4)
+    label = str(getattr(seg, "e", None) or getattr(seg, "i", ""))
+
+    if isinstance(seg, Line):
+        return {
+            "type": "LINE",
+            "label": label,
+            "p0": [p0x, p0y],
+            "p1": [p1x, p1y],
+        }
+    else:  # Arc
+        cx = round(float(seg.c.x if hasattr(seg.c, "x") else seg.c[0]), 4)
+        cy = round(float(seg.c.y if hasattr(seg.c, "y") else seg.c[1]), 4)
+        radius = round(float(getattr(seg, "r", getattr(seg, "radius", 0.0))), 4)
+        direction = int(getattr(seg, "direction", getattr(seg, "dir", 1)))
+        return {
+            "type": "ARC",
+            "label": label,
+            "p0": [p0x, p0y],
+            "p1": [p1x, p1y],
+            "center": [cx, cy],
+            "radius": radius,
+            "direction": direction,
+        }
+
+def deserialize_segment(d: Dict[str, Any]) -> Union[Line, Arc]:
+    """Reconstructs a Line or Arc instance from its dictionary representation."""
+    p0 = Point(d["p0"][0], d["p0"][1])
+    p1 = Point(d["p1"][0], d["p1"][1])
+    label = d.get("label", "")
+    if d.get("type") == "LINE":
+        return Line(p0, p1, e=label)
+    else:
+        c = Point(d["center"][0], d["center"][1])
+        radius = float(d.get("radius", 0.0))
+        direction = int(d.get("direction", 1))
+        return Arc(c, radius, p0, p1, e=label, direction=direction)
+
 # ==============================================================================
 # 4. PARENT FACE SETUP MODEL
 # ==============================================================================
@@ -231,6 +294,7 @@ class FaceSetupParent:
     """A complete CAD face setup holding its geometry and ordered child passes."""
     face_name: str = "Face #1"
     part_name: str = ""
+    wcs: str = "G54"
     rotation_deg: int = 0
     z_top: float = 0.0
     z_bottom: float = -6.0
@@ -264,6 +328,32 @@ class FaceSetupParent:
         for child in self.machining_children:
             lines.append(child.to_command_string())
         return "\n".join(lines)
+
+# --- camGui.py: above FaceSetupParent ---
+
+def is_edge_on_outer_loop(parent: FaceSetupParent, edge_ref: str) -> bool:
+    """Returns True if edge_ref belongs to an outer boundary loop in the CAD payload."""
+    payload = parent.rotated_cad_data or parent.raw_cad_data
+    if not payload:
+        return True  # Fallback if raw CAD is unavailable
+
+    for face in payload.get("entities", []):
+        if not isinstance(face, dict):
+            continue
+        for loop in face.get("loops", []):
+            if loop.get("is_outer", False):
+                for edge in loop.get("edges", []):
+                    if str(edge.get("ui_label", "")) == edge_ref:
+                        return True
+    return False
+
+def reverse_segment_dict(seg: Dict[str, Any]) -> Dict[str, Any]:
+    """Reverses the traversal direction of a serialized Line or Arc segment."""
+    s = copy.deepcopy(seg)
+    s["p0"], s["p1"] = s["p1"], s["p0"]
+    if s.get("type") == "ARC":
+        s["direction"] = -int(s.get("direction", 1))
+    return s
 
 # ==============================================================================
 # 5. ACTION CALLBACKS & TEMPLATE REGISTRY
@@ -357,6 +447,44 @@ def run_pocket_cam(parent: FaceSetupParent, child: PocketChild) -> None:
     )
     print(f"Generated {len(gcode.splitlines())} lines of G-code across {len(pocketInfo)} pocket(s).")
 
+# --- camGui.py: inside # 5. ACTION CALLBACKS & TEMPLATE REGISTRY ---
+
+def run_corner_peel_cam(parent: FaceSetupParent, child: CornerPeelChild) -> None:
+    """Stub callback to compute corner/edge peel toolpaths and generate G-code."""
+    if not child.selected_segments:
+        ui.notify(f"No edges selected for {child.op_name}! Click 'Edges' to pick them first.", color="warning")
+        return
+
+    ui.notify(f"Calculating Corner Peel for {child.op_name}...", color="positive")
+    print(f"Executing Corner Peel CAM for {child.op_name} with {len(child.selected_segments)} segment(s)...")
+
+    # Access workpiece bounds in active machine coordinates
+    stock_bounds = (parent.min_x, parent.min_y, parent.max_x, parent.max_y)
+
+    # Access fixtures and clamps as keepout polygons
+    keepout_polys = parent.fixture_child.polygons
+    keepout_margin = parent.fixture_child.keepout_margin
+
+    # Access cutter parameters
+    tool_radius = child.tool_radius
+    stepover = child.stepover
+    cut_mode = child.cut_mode
+
+    # --------------------------------------------------------------------------
+    # TODO: Connect your newCorner.py routines here:
+    # 1. Discretize child.selected_segments into List[Point] open_curve
+    # 2. Call plan_hsm_edge_peel(...)
+    # 3. Call plot_hsm_edge_peel(..., fig=state.cam_plot.figure)
+    # 4. Call generate_gcode(...)
+    # --------------------------------------------------------------------------
+
+    # Automatically switch to the "CAM Verification" tab
+    if state.tabs and state.tab_cam:
+        state.tabs.set_value(state.tab_cam)
+
+    if state.cam_plot:
+        state.cam_plot.update()
+
 POCKET_TEMPLATE = OpTemplate(
     op_type=OpType.POCKET,
     title="HSM Pocket",
@@ -376,6 +504,52 @@ POCKET_TEMPLATE = OpTemplate(
     ],
 )
 
+def open_edges_dialog(parent: FaceSetupParent, child: MachiningChild) -> None:
+    """Opens a seamless floating edge-selection dialog that captures CAD clicks."""
+    if not hasattr(child, "selected_edges"):
+        setattr(child, "selected_edges", [])
+
+    # Automatically switch to CAD tab for picking
+    if state.tabs and state.tab_cad:
+        state.tabs.set_value(state.tab_cad)
+
+    # Initialize picking session with existing edges
+    state.picking_edges = list(getattr(child, "selected_edges", []))
+    state.picking_child = child
+
+    # 'seamless' allows clicking the Plotly CAD view behind the dialog!
+    with ui.dialog().props("seamless position=bottom-left") as dialog, \
+         ui.card().classes("w-72 bg-zinc-900 border border-zinc-700 p-3 shadow-2xl"):
+
+        with ui.row().classes("w-full items-center justify-between"):
+            ui.label(f"Edges: {child.op_name}").classes("text-xs font-bold text-zinc-100 truncate")
+            ui.badge("Click CAD Edges", color="amber").props("text-color=black size=xs")
+
+        txt_edges = ui.textarea(
+            value="\n".join(state.picking_edges)
+        ).classes("w-full font-mono text-xs bg-zinc-950").props("outlined dark rows=5 readonly")
+
+        state.picking_textarea = txt_edges
+
+        with ui.row().classes("w-full justify-between items-center q-mt-xs"):
+            def clear_edges() -> None:
+                state.picking_edges.clear()
+                txt_edges.value = ""
+
+            ui.button("Clear", on_click=clear_edges).props("dense flat size=xs color=grey")
+
+            def on_close() -> None:
+                setattr(child, "selected_edges", list(state.picking_edges))
+                state.picking_child = None
+                state.picking_textarea = None
+                dialog.close()
+                saved_edges = getattr(child, "selected_edges", [])
+                ui.notify(f"Saved {len(saved_edges)} edge(s) to {child.op_name}.", color="info")
+
+            ui.button("Done", on_click=on_close).props("dense size=xs color=primary")
+
+    dialog.open()
+
 CORNER_PEEL_TEMPLATE = OpTemplate(
     op_type=OpType.CORNER_PEEL,
     title="Corner Peel",
@@ -389,9 +563,27 @@ CORNER_PEEL_TEMPLATE = OpTemplate(
     ],
     advanced_fields=STANDARD_ROUGH_ADVANCED,
     actions=[
-        ActionDef("use_picked_edge", label="Use Picked Edge", color="warning", icon="touch_app"),
+        ActionDef("pick_edges", label="Edges", color="secondary", icon="format_list_bulleted"), #, callback=open_edges_dialog),
+        ActionDef("gen_gcode", label="G-Code", color="positive", icon="play_arrow", callback=run_corner_peel_cam),        
     ],
 )
+
+# CORNER_PEEL_TEMPLATE = OpTemplate(
+#     op_type=OpType.CORNER_PEEL,
+#     title="Corner Peel",
+#     color=CardColor.CORNER_PEEL,
+#     child_cls=CornerPeelChild,
+#     fields=[
+#         FieldDef("tool_radius",     label="Tool R",  field_type=FieldType.NUMBER, default=3.0,           width=InputWidth.COMPACT),
+#         FieldDef("stepover",        label="Step",    field_type=FieldType.NUMBER, default=1.2,           width=InputWidth.COMPACT),
+#         FieldDef("cut_mode",        label="Mode",    field_type=FieldType.SELECT, default=CutMode.CLIMB, width=InputWidth.WIDE,
+#                  options=[CutMode.CLIMB, CutMode.ZIGZAG]),
+#     ],
+#     advanced_fields=STANDARD_ROUGH_ADVANCED,
+#     actions=[
+#         ActionDef("use_picked_edge", label="Use Picked Edge", color="warning", icon="touch_app"),
+#     ],
+# )
 
 OP_TEMPLATES: Dict[str, OpTemplate] = {
     OpType.POCKET: POCKET_TEMPLATE,
@@ -425,6 +617,12 @@ class AppState:
         self.cad_edges: List[CadEdge] = []
         self.selected_edge_id: Optional[int] = None
         self.status_message: str = "Ready. Query Alibre or adjust operations."
+
+        # Active edge-picking dialog session
+        self.picking_child: Optional[MachiningChild] = None
+        self.picking_edges: List[str] = []
+        self.picking_segments: List[Dict[str, Any]] = []        
+        self.picking_textarea: Any = None        
 
         # UI Element handles for action callbacks
         self.cam_plot: Any = None
@@ -1177,6 +1375,7 @@ def serialize_job(app_state: AppState) -> Dict[str, Any]:
         p_dict = {
             "face_name": p.face_name,
             "part_name": p.part_name,
+            "wcs": p.wcs,
             "rotation_deg": p.rotation_deg,
             "ref_origin": p.ref_origin,
             "custom_ref_pt": list(p.custom_ref_pt),
@@ -1220,6 +1419,7 @@ def deserialize_job(app_state: AppState, job_data: Dict[str, Any]) -> None:
         p = FaceSetupParent()
         p.face_name = p_data.get("face_name", p.face_name)
         p.part_name = p_data.get("part_name", p.part_name)
+        p.wcs = p_data.get("wcs", "G54")        
         p.rotation_deg = p_data.get("rotation_deg", p.rotation_deg)
         p.ref_origin = p_data.get("ref_origin", p.ref_origin)
         raw_pt =tuple(p_data.get("custom_ref_pt", [0.0, 0.0]))
@@ -1321,6 +1521,8 @@ def pick_open_file() -> Optional[str]:
 def main_page() -> None:
     ui.dark_mode().enable()
 
+# --- camGui.py: inside main_page() ---
+
     ui.add_head_html("""
     <style>
         .no-stepper input::-webkit-outer-spin-button,
@@ -1331,99 +1533,344 @@ def main_page() -> None:
         .no-stepper input[type=number] {
             -moz-appearance: textfield !important;
         }
+        /* Tighten vertical spacing between items in all dropdown menus */
+        .q-menu .q-item {
+            min-height: 26px !important;
+            padding: 2px 8px !important;
+            font-size: 13px !important;
+        }
+        /* Ensure dense selects without floating labels match button heights (32px) */
+        .compact-control .q-field__control {
+            height: 32px !important;
+            min-height: 32px !important;
+        }
+        .compact-control .q-field__marginal {
+            height: 32px !important;
+        }
     </style>
     """)
 
-    # Title Bar
+    # File Handlers (Bound to Background Worker Threads)
+    async def on_save_clicked() -> None:
+        file_path = await run.io_bound(pick_save_file)
+        if not file_path:
+            return
+        try:
+            job_dict = serialize_job(state)
+            with open(file_path, "w", encoding="utf-8") as f:
+                tmp = format_points_only(jsonPretty(job_dict), max_points=None)
+                f.write(tmp)
+            filename = Path(file_path).name
+            ui.notify(f"Saved: {filename}", color="positive", position="top")
+        except Exception as err:
+            ui.notify(f"Save failed: {err}", color="negative", position="top")
+
+    async def on_load_clicked() -> None:
+        file_path = await run.io_bound(pick_open_file)
+        if not file_path:
+            return
+        try:
+            with open(file_path, "r", encoding="utf-8") as f:
+                job_dict = json.load(f)
+            deserialize_job(state, job_dict)
+            refresh_ui()
+            filename = Path(file_path).name
+            ui.notify(f"Loaded: {filename}", color="info", position="top")
+        except Exception as err:
+            ui.notify(f"Load failed: {err}", color="negative", position="top")
+
+    def open_tool_table_dialog() -> None:
+        """Modal dialog placeholder for the tool library table."""
+        with ui.dialog() as dialog, ui.card().classes("w-[520px] bg-zinc-900 border border-zinc-700 p-4"):
+            with ui.row().classes("w-full items-center justify-between"):
+                with ui.row().classes("items-center gap-2"):
+                    ui.icon("construction", color="primary").classes("text-lg")
+                    ui.label("Tool Table Management").classes("text-subtitle1 font-bold text-zinc-100")
+                ui.button("✕", on_click=dialog.close).props("dense flat round size=xs color=grey")
+
+            ui.label("Configure tooling library (Tool #, Diameter, Flutes, Length):").classes("text-xs text-zinc-400 q-my-xs")
+            ui.textarea(
+                placeholder="T1 D=6.0 FL=3 L=25.0 (6mm 3-Flute Flat Endmill)\nT2 D=3.0 FL=2 L=15.0 (3mm 2-Flute Slot Drill)"
+            ).classes("w-full h-44 font-mono text-xs bg-zinc-950").props("outlined dark")
+
+            with ui.row().classes("w-full justify-end gap-2 q-mt-md"):
+                ui.button("Close", on_click=dialog.close).props("dense color=primary")
+        dialog.open()
+
+    # SINGLE CONSOLIDATED TOP BAR
     with ui.row().classes("w-full items-center justify-between q-px-md q-py-xs bg-zinc-900 border-b border-zinc-800"):
         with ui.row().classes("items-center gap-2"):
-            ui.icon("layers", color="primary").classes("text-2xl")
+            ui.icon("layers", color="primary").classes("text-xl")
             ui.label("CAM Recipe Builder").classes("text-h6 font-bold text-zinc-100")
+            ui.separator().props("vertical").classes("q-mx-sm h-6")
+
+            ui.button("Save As...", icon="save", on_click=on_save_clicked).props("dense outline color=positive size=sm")
+            ui.button("Open...", icon="folder_open", on_click=on_load_clicked).props("dense outline color=secondary size=sm")
+            ui.button("Tools", icon="construction", on_click=open_tool_table_dialog).props("dense outline color=accent size=sm")
+
         status_label = ui.label(state.status_message).classes("text-caption text-zinc-400 font-mono")
 
     # Main Two-Column View
-    with ui.row().classes("w-full h-[calc(100vh-65px)] no-wrap gap-4 q-pa-md"):
+    with ui.row().classes("w-full h-[calc(100vh-50px)] no-wrap gap-4 q-pa-md"):
 
         # ======================================================================
-        # LEFT COLUMN: Pinned Header + Scrollable Job Recipe
+        # LEFT COLUMN: Controls & Scrollable Job Recipe
         # ======================================================================
-        with ui.column().classes("w-5/12 h-full flex flex-col no-wrap bg-zinc-900/60 p-3 rounded-lg border border-zinc-800"):
+        with ui.column().classes("w-5/12 h-full flex flex-col no-wrap justify-start bg-zinc-900/60 p-3 rounded-lg border border-zinc-800"):
 
-            # Asynchronous Windows File Dialog Handlers
-            async def on_save_clicked() -> None:
-                file_path = await run.io_bound(pick_save_file)
-                if not file_path:
-                    return
-                try:
-                    job_dict = serialize_job(state)
-                    with open(file_path, "w", encoding="utf-8") as f:
-                        tmp = format_points_only(jsonPretty(job_dict), max_points=None)
-                        f.write(tmp)
-                    filename = Path(file_path).name
-                    ui.notify(f"Saved: {filename}", color="positive", position="top")
-                except Exception as err:
-                    ui.notify(f"Save failed: {err}", color="negative", position="top")
-
-            async def on_load_clicked() -> None:
-                file_path = await run.io_bound(pick_open_file)
-                if not file_path:
-                    return
-                try:
-                    with open(file_path, "r", encoding="utf-8") as f:
-                        job_dict = json.load(f)
-                    deserialize_job(state, job_dict)
-                    refresh_ui()
-                    filename = Path(file_path).name
-                    ui.notify(f"Loaded: {filename}", color="info", position="top")
-                except Exception as err:
-                    ui.notify(f"Load failed: {err}", color="negative", position="top")
-
-            # Title Bar (Save & Open Horizontally on Top)
-            with ui.row().classes("w-full items-center justify-between q-px-md q-py-xs bg-zinc-900 border-b border-zinc-800"):
-                with ui.row().classes("items-center gap-2"):
-                    ui.icon("layers", color="primary").classes("text-xl")
-                    ui.label("CAM Recipe Builder").classes("text-h6 font-bold text-zinc-100")
-                    ui.separator().props("vertical").classes("q-mx-sm h-6")
-
-                    # Top-Line File Buttons
-                    ui.button("Save As...", icon="save", on_click=on_save_clicked).props("dense outline color=positive size=sm")
-                    ui.button("Open...", icon="folder_open", on_click=on_load_clicked).props("dense outline color=secondary size=sm")
-
-            status_label = ui.label(state.status_message).classes("text-caption text-zinc-400 font-mono")
-
-            # Pinned Controls
+            # PINNED CONTROLS (Fixed at top)
             with ui.column().classes("w-full gap-2 shrink-0 q-pb-sm border-b border-zinc-800"):
-                ui.label("Alibre Design Actions").classes("text-subtitle2 font-bold text-zinc-300")
 
+                # 1. Alibre Actions (Inline label + select + execute)
                 with ui.row().classes("w-full items-center gap-2 no-wrap"):
+                    ui.label("Alibre Design Actions:").classes("text-xs font-bold text-zinc-300 shrink-0")
                     query_select = ui.select(
                         options=[GET_PART, GET_FIXTURE, GET_CLAMPS, GET_CUSTOM_REF, PING_BRIDGE],
                         value=GET_PART,
-                    ).classes("grow").props("dense outlined dark")
+                    ).classes("grow compact-control").props("dense outlined dark")
 
                     ui.button("Execute", on_click=lambda: execute_alibre_action(query_select.value)).props(
-                        "dense unelevated color=primary icon=play_arrow"
-                    )
+                        "dense unelevated color=primary icon=play_arrow size=sm"
+                    ).classes("h-8")
 
-                # Centralized Creation Toolbar
+                # 2. Targeting Row & Expand/Collapse
                 with ui.row().classes("w-full items-center justify-between q-mt-xs"):
-                    active_target_label = ui.label(f"Targeting: PARENT #{state.active_parent_idx + 1} ({state.active_parent.face_name})").classes(
-                        "text-xs font-bold text-indigo-400 font-mono truncate"
-                    )
+                    active_target_label = ui.label(
+                        f"Targeting: PARENT #{state.active_parent_idx + 1} ({state.active_parent.face_name})"
+                    ).classes("text-xs font-bold text-indigo-400 font-mono truncate")
                     with ui.row().classes("gap-1 shrink-0"):
                         ui.button("Expand All", on_click=lambda: set_all_expanded(True)).props("dense flat size=xs text-color=zinc-400")
                         ui.button("Collapse All", on_click=lambda: set_all_expanded(False)).props("dense flat size=xs text-color=zinc-400")
 
+                # 3. Operations Creation Toolbar (All items uniform 32px height)
                 with ui.row().classes("w-full gap-2 items-center bg-zinc-950/80 q-pa-xs rounded border border-zinc-800"):
-                    ui.button("+ Face Setup", on_click=lambda: add_parent_face()).props("dense outline size=sm color=primary icon=add")
+                    ui.button("+ Face Setup", on_click=lambda: add_parent_face()).props(
+                        "dense outline size=sm color=primary icon=add"
+                    ).classes("h-8")
 
-                    with ui.dropdown_button("+ Add Pass", icon="playlist_add").props("dense outline size=sm color=secondary"):
-                        with ui.dropdown_button("+ Add Pass", icon="playlist_add").props("dense outline size=sm color=secondary"):
-                            for tmpl in OP_TEMPLATES.values():
-                                ui.item(tmpl.title, on_click=lambda t=tmpl: add_pass_to_active(t.child_cls()))
-                        # ui.item("HSM Pocket", on_click=lambda: add_pass_to_active(PocketChild()))
-                        # ui.item("Corner Peel", on_click=lambda: add_pass_to_active(CornerPeelChild(target_edge_id=state.selected_edge_id)))
-                        # ui.item("Finish Wall", on_click=lambda: add_pass_to_active(FinishWallChild()))
+                    ui.separator().props("vertical").classes("h-6")
+
+                    ui.label("Select Pass:").classes("text-xs text-zinc-300 font-semibold shrink-0")
+
+                    template_titles = [tmpl.title for tmpl in OP_TEMPLATES.values()]
+                    pass_options = [""] + template_titles
+                    title_to_template = {tmpl.title: tmpl for tmpl in OP_TEMPLATES.values()}
+
+                    pass_select = ui.select(
+                        options=pass_options,
+                        value="",
+                    ).classes("w-36 compact-control").props("dense outlined dark")
+
+                    def on_add_pass_clicked() -> None:
+                        chosen_title = pass_select.value
+                        if chosen_title and chosen_title in title_to_template:
+                            target_tmpl = title_to_template[chosen_title]
+                            add_pass_to_active(target_tmpl.child_cls())
+                            pass_select.value = ""
+
+                    ui.button("Add", icon="add", on_click=on_add_pass_clicked).props(
+                        "dense outline size=sm color=secondary"
+                    ).classes("h-8")
+
+            # SCROLLING CONTAINER (Parents render immediately below the pinned controls)
+            # with ui.scroll_area().classes("w-full grow q-mt-sm pr-2"):
+            #     recipe_container = ui.column().classes("w-full gap-3 justify-start no-wrap")
+
+        # ======================================================================
+        # LEFT COLUMN: Controls & Scrollable Job Recipe
+        # ======================================================================
+        # with ui.column().classes("w-5/12 h-full flex flex-col no-wrap bg-zinc-900/60 p-3 rounded-lg border border-zinc-800"):
+
+        #     # PINNED CONTROLS
+        #     with ui.column().classes("w-full gap-2 shrink-0 q-pb-sm border-b border-zinc-800"):
+
+        #         # 1. Alibre Actions (Inline label + select + execute)
+        #         with ui.row().classes("w-full items-center gap-2 no-wrap"):
+        #             ui.label("Alibre Design Actions:").classes("text-xs font-bold text-zinc-300 shrink-0")
+        #             query_select = ui.select(
+        #                 options=[GET_PART, GET_FIXTURE, GET_CLAMPS, GET_CUSTOM_REF, PING_BRIDGE],
+        #                 value=GET_PART,
+        #             ).classes("grow compact-control").props("dense outlined dark")
+
+        #             ui.button("Execute", on_click=lambda: execute_alibre_action(query_select.value)).props(
+        #                 "dense unelevated color=primary icon=play_arrow size=sm"
+        #             ).classes("h-8")
+
+        #         # 2. Targeting Row & Expand/Collapse
+        #         with ui.row().classes("w-full items-center justify-between q-mt-xs"):
+        #             active_target_label = ui.label(
+        #                 f"Targeting: PARENT #{state.active_parent_idx + 1} ({state.active_parent.face_name})"
+        #             ).classes("text-xs font-bold text-indigo-400 font-mono truncate")
+        #             with ui.row().classes("gap-1 shrink-0"):
+        #                 ui.button("Expand All", on_click=lambda: set_all_expanded(True)).props("dense flat size=xs text-color=zinc-400")
+        #                 ui.button("Collapse All", on_click=lambda: set_all_expanded(False)).props("dense flat size=xs text-color=zinc-400")
+
+        #         # 3. Operations Creation Toolbar (All items uniform 32px height)
+        #         with ui.row().classes("w-full gap-2 items-center bg-zinc-950/80 q-pa-xs rounded border border-zinc-800"):
+        #             ui.button("+ Face Setup", on_click=lambda: add_parent_face()).props(
+        #                 "dense outline size=sm color=primary icon=add"
+        #             ).classes("h-8")
+
+        #             ui.separator().props("vertical").classes("h-6")
+
+        #             # Standalone label outside the dropdown
+        #             ui.label("Select Pass:").classes("text-xs text-zinc-300 font-semibold shrink-0")
+
+        #             template_titles = [tmpl.title for tmpl in OP_TEMPLATES.values()]
+        #             pass_options = [""] + template_titles
+        #             title_to_template = {tmpl.title: tmpl for tmpl in OP_TEMPLATES.values()}
+
+        #             pass_select = ui.select(
+        #                 options=pass_options,
+        #                 value="",
+        #             ).classes("w-36 compact-control").props("dense outlined dark")
+
+        #             def on_add_pass_clicked() -> None:
+        #                 chosen_title = pass_select.value
+        #                 if chosen_title and chosen_title in title_to_template:
+        #                     target_tmpl = title_to_template[chosen_title]
+        #                     add_pass_to_active(target_tmpl.child_cls())
+        #                     pass_select.value = ""
+
+        #             ui.button("Add", icon="add", on_click=on_add_pass_clicked).props(
+        #                 "dense outline size=sm color=secondary"
+        #             ).classes("h-8")
+
+        #     # Scrolling Container for Parents & Children Cards
+        #     with ui.scroll_area().classes("w-full grow q-mt-sm pr-2"):
+        #         recipe_container = ui.column().classes("w-full gap-3")    
+
+    # ui.add_head_html("""
+    # <style>
+    #     .no-stepper input::-webkit-outer-spin-button,
+    #     .no-stepper input::-webkit-inner-spin-button {
+    #         -webkit-appearance: none !important;
+    #         margin: 0 !important;
+    #     }
+    #     .no-stepper input[type=number] {
+    #         -moz-appearance: textfield !important;
+    #     }
+    #     /* Tighten vertical spacing between items in all dropdown menus */
+    #     .q-menu .q-item {
+    #         min-height: 26px !important;
+    #         padding: 2px 8px !important;
+    #         font-size: 13px !important;
+    #     }    
+    # </style>
+    # """)
+
+    # # Title Bar
+    # with ui.row().classes("w-full items-center justify-between q-px-md q-py-xs bg-zinc-900 border-b border-zinc-800"):
+    #     with ui.row().classes("items-center gap-2"):
+    #         ui.icon("layers", color="primary").classes("text-2xl")
+    #         ui.label("CAM Recipe Builder").classes("text-h6 font-bold text-zinc-100")
+    #     status_label = ui.label(state.status_message).classes("text-caption text-zinc-400 font-mono")
+
+    # # Main Two-Column View
+    # with ui.row().classes("w-full h-[calc(100vh-65px)] no-wrap gap-4 q-pa-md"):
+
+    #     # ======================================================================
+    #     # LEFT COLUMN: Pinned Header + Scrollable Job Recipe
+    #     # ======================================================================
+    #     with ui.column().classes("w-5/12 h-full flex flex-col no-wrap bg-zinc-900/60 p-3 rounded-lg border border-zinc-800"):
+
+    #         # Asynchronous Windows File Dialog Handlers
+    #         async def on_save_clicked() -> None:
+    #             file_path = await run.io_bound(pick_save_file)
+    #             if not file_path:
+    #                 return
+    #             try:
+    #                 job_dict = serialize_job(state)
+    #                 with open(file_path, "w", encoding="utf-8") as f:
+    #                     tmp = format_points_only(jsonPretty(job_dict), max_points=None)
+    #                     f.write(tmp)
+    #                 filename = Path(file_path).name
+    #                 ui.notify(f"Saved: {filename}", color="positive", position="top")
+    #             except Exception as err:
+    #                 ui.notify(f"Save failed: {err}", color="negative", position="top")
+
+    #         async def on_load_clicked() -> None:
+    #             file_path = await run.io_bound(pick_open_file)
+    #             if not file_path:
+    #                 return
+    #             try:
+    #                 with open(file_path, "r", encoding="utf-8") as f:
+    #                     job_dict = json.load(f)
+    #                 deserialize_job(state, job_dict)
+    #                 refresh_ui()
+    #                 filename = Path(file_path).name
+    #                 ui.notify(f"Loaded: {filename}", color="info", position="top")
+    #             except Exception as err:
+    #                 ui.notify(f"Load failed: {err}", color="negative", position="top")
+
+    #         # Title Bar (Save & Open Horizontally on Top)
+    #         with ui.row().classes("w-full items-center justify-between q-px-md q-py-xs bg-zinc-900 border-b border-zinc-800"):
+    #             with ui.row().classes("items-center gap-2"):
+    #                 ui.icon("layers", color="primary").classes("text-xl")
+    #                 ui.label("CAM Recipe Builder").classes("text-h6 font-bold text-zinc-100")
+    #                 ui.separator().props("vertical").classes("q-mx-sm h-6")
+
+    #                 # Top-Line File Buttons
+    #                 ui.button("Save As...", icon="save", on_click=on_save_clicked).props("dense outline color=positive size=sm")
+    #                 ui.button("Open...", icon="folder_open", on_click=on_load_clicked).props("dense outline color=secondary size=sm")
+
+    #         status_label = ui.label(state.status_message).classes("text-caption text-zinc-400 font-mono")
+
+    #         # Pinned Controls
+    #         with ui.column().classes("w-full gap-2 shrink-0 q-pb-sm border-b border-zinc-800"):
+    #             ui.label("Alibre Design Actions").classes("text-subtitle2 font-bold text-zinc-300")
+
+    #             with ui.row().classes("w-full items-center gap-2 no-wrap"):
+    #                 query_select = ui.select(
+    #                     options=[GET_PART, GET_FIXTURE, GET_CLAMPS, GET_CUSTOM_REF, PING_BRIDGE],
+    #                     value=GET_PART,
+    #                 ).classes("grow").props("dense outlined dark")
+
+    #                 ui.button("Execute", on_click=lambda: execute_alibre_action(query_select.value)).props(
+    #                     "dense unelevated color=primary icon=play_arrow"
+    #                 )
+
+    #             # Centralized Creation Toolbar
+    #             with ui.row().classes("w-full items-center justify-between q-mt-xs"):
+    #                 active_target_label = ui.label(f"Targeting: PARENT #{state.active_parent_idx + 1} ({state.active_parent.face_name})").classes(
+    #                     "text-xs font-bold text-indigo-400 font-mono truncate"
+    #                 )
+    #                 with ui.row().classes("gap-1 shrink-0"):
+    #                     ui.button("Expand All", on_click=lambda: set_all_expanded(True)).props("dense flat size=xs text-color=zinc-400")
+    #                     ui.button("Collapse All", on_click=lambda: set_all_expanded(False)).props("dense flat size=xs text-color=zinc-400")
+
+    #             with ui.row().classes("w-full gap-2 items-center bg-zinc-950/80 q-pa-xs rounded border border-zinc-800"):
+    #                 ui.button("+ Face Setup", on_click=lambda: add_parent_face()).props("dense outline size=sm color=primary icon=add")
+
+    #                 # Generate options from OP_TEMPLATES starting with a blank entry
+    #                 template_titles = [tmpl.title for tmpl in OP_TEMPLATES.values()]
+    #                 pass_options = [""] + template_titles
+    #                 title_to_template = {tmpl.title: tmpl for tmpl in OP_TEMPLATES.values()}
+
+    #                 pass_select = ui.select(
+    #                     options=pass_options,
+    #                     value="",
+    #                     label="Select Pass",
+    #                 ).classes("w-40").props("dense outlined dark")
+
+    #                 def on_add_pass_clicked() -> None:
+    #                     chosen_title = pass_select.value
+    #                     if chosen_title and chosen_title in title_to_template:
+    #                         target_tmpl = title_to_template[chosen_title]
+    #                         # 1. Instantiate and add to active parent
+    #                         add_pass_to_active(target_tmpl.child_cls())
+    #                         # 2. Reset back to the blank item
+    #                         pass_select.value = ""
+
+    #                 ui.button("Add", icon="add", on_click=on_add_pass_clicked).props("dense outline size=sm color=secondary")
+                    
+    #                 # with ui.dropdown_button("+ Add Pass", icon="playlist_add").props("dense outline size=sm color=secondary"):
+    #                 #     with ui.dropdown_button("+ Add Pass", icon="playlist_add").props("dense outline size=sm color=secondary"):
+    #                 #         for tmpl in OP_TEMPLATES.values():
+    #                 #             ui.item(tmpl.title, on_click=lambda t=tmpl: add_pass_to_active(t.child_cls()))
+    #                     # ui.item("HSM Pocket", on_click=lambda: add_pass_to_active(PocketChild()))
+    #                     # ui.item("Corner Peel", on_click=lambda: add_pass_to_active(CornerPeelChild(target_edge_id=state.selected_edge_id)))
+    #                     # ui.item("Finish Wall", on_click=lambda: add_pass_to_active(FinishWallChild()))
 
             # Scrolling Container for Parents & Children Cards
             with ui.scroll_area().classes("w-full grow q-mt-sm pr-2"):
@@ -1442,6 +1889,21 @@ def main_page() -> None:
             state.tabs = tabs
             state.tab_cam = tab_cam
             state.tab_cad = tab_cad
+
+            def update_code_tab() -> None:
+                """Serializes current recipe state and pretty-prints it into the script area."""
+                try:
+                    job_dict = serialize_job(state)
+                    formatted_json = jsonPretty(job_dict)
+                    script_area.value = formatted_json
+                except Exception as err:
+                    script_area.value = f"// Serialization Error: {err}"
+
+            def on_tab_change(e: events.ValueChangeEventArguments) -> None:
+                if e.value == tab_code:
+                    update_code_tab()
+
+            tabs.on_value_change(on_tab_change)
 
             with ui.tab_panels(tabs, value=tab_cad).classes("w-full grow bg-transparent p-0"):
 
@@ -1478,8 +1940,11 @@ def main_page() -> None:
                     state.cam_plot = cam_plot
 
                 # TAB 3: Script Output
+                # with ui.tab_panel(tab_code).classes("w-full h-full p-0 flex flex-col gap-2"):
+                #     ui.label("Control File Script (cmd arg1 ...):").classes("text-caption text-zinc-300 font-bold")
+                #     script_area = ui.textarea().classes("w-full grow font-mono text-xs bg-zinc-950").props("readonly outlined dark")
                 with ui.tab_panel(tab_code).classes("w-full h-full p-0 flex flex-col gap-2"):
-                    ui.label("Control File Script (cmd arg1 ...):").classes("text-caption text-zinc-300 font-bold")
+                    ui.label("Serialized CAM Recipe (JSON):").classes("text-caption text-zinc-300 font-bold")
                     script_area = ui.textarea().classes("w-full grow font-mono text-xs bg-zinc-950").props("readonly outlined dark")
 
     # ==========================================================================
@@ -1507,6 +1972,10 @@ def main_page() -> None:
 
             active_target_label.text = f"Targeting: PARENT #{state.active_parent_idx + 1} ({state.active_parent.face_name})"
 
+            # If user is currently looking at the Code/JSON tab, update the text
+            if state.tabs and state.tabs.value == tab_code:
+                update_code_tab()
+
             update_cam_plot(cam_fig_internal)
             cam_plot.update()
 
@@ -1518,19 +1987,167 @@ def main_page() -> None:
                 for p_idx, p in enumerate(state.parents):
                     render_parent_face_card(p_idx, p)
 
+        # def on_edge_clicked(e: events.GenericEventArguments) -> None:
+        #     if not e.args or "points" not in e.args or not e.args["points"]:
+        #         return
+
+        #     pt_data = e.args["points"][0]
+        #     if "customdata" in pt_data:
+        #         picked_ref = str(pt_data["customdata"])
+        #         state.active_parent.selected_edge_ref = picked_ref
+        #         selection_info.text = f"Selected: Alibre Edge [{picked_ref}]"
+
+        #         # Re-render with active edge highlighted while keeping zoom & config intact
+        #         update_cad_plot()
+
+        # def on_edge_clicked(e: events.GenericEventArguments) -> None:
+        #     if not e.args or "points" not in e.args or not e.args["points"]:
+        #         return
+
+        #     pt_data = e.args["points"][0]
+        #     if "customdata" in pt_data:
+        #         picked_ref = str(pt_data["customdata"])
+        #         state.active_parent.selected_edge_ref = picked_ref
+        #         selection_info.text = f"Selected: Alibre Edge [{picked_ref}]"
+
+        #         # If the Edges picker dialog is open, record the edge's ui_label
+        #         if state.picking_child is not None and state.picking_textarea is not None:
+        #             if picked_ref not in state.picking_edges:
+        #                 state.picking_edges.append(picked_ref)
+        #                 state.picking_textarea.value = "\n".join(state.picking_edges)
+        #                 ui.notify(f"Added edge: {picked_ref}", color="positive", position="top")
+        #             else:
+        #                 ui.notify(f"Edge [{picked_ref}] already selected", color="warning", position="top")
+
+        #         update_cad_plot()
+
+        # def on_edge_clicked(e: events.GenericEventArguments) -> None:
+        #     if not e.args or "points" not in e.args or not e.args["points"]:
+        #         return
+
+        #     pt_data = e.args["points"][0]
+        #     if "customdata" in pt_data:
+        #         picked_ref = str(pt_data["customdata"])
+        #         state.active_parent.selected_edge_ref = picked_ref
+        #         selection_info.text = f"Selected: Alibre Edge [{picked_ref}]"
+
+        #         # If the Edges picker dialog is open, record the edge label & segment data
+        #         if state.picking_child is not None and state.picking_textarea is not None:
+        #             if picked_ref not in state.picking_edges:
+        #                 # 1. Look up the matching segment in active parent geometry
+        #                 matching_segs = [
+        #                     s for s in state.active_parent.segments
+        #                     if str(getattr(s, "e", None) or getattr(s, "i", "")) == picked_ref
+        #                 ]
+
+        #                 # 2. Serialize and store each matching segment (in case an edge was quadrant-split)
+        #                 for seg in matching_segs:
+        #                     state.picking_segments.append(serialize_segment(seg))
+
+        #                 state.picking_edges.append(picked_ref)
+        #                 state.picking_textarea.value = "\n".join(state.picking_edges)
+        #                 ui.notify(f"Added: {picked_ref} ({len(matching_segs)} segment(s))", color="positive", position="top")
+        #             else:
+        #                 ui.notify(f"Edge [{picked_ref}] is already selected", color="warning", position="top")
+
+        #         update_cad_plot()        
+
         def on_edge_clicked(e: events.GenericEventArguments) -> None:
             if not e.args or "points" not in e.args or not e.args["points"]:
                 return
 
             pt_data = e.args["points"][0]
-            if "customdata" in pt_data:
-                picked_ref = str(pt_data["customdata"])
-                state.active_parent.selected_edge_ref = picked_ref
-                selection_info.text = f"Selected: Alibre Edge [{picked_ref}]"
+            if "customdata" not in pt_data:
+                return
 
-                # Re-render with active edge highlighted while keeping zoom & config intact
-                update_cad_plot()
+            picked_ref = str(pt_data["customdata"])
+            state.active_parent.selected_edge_ref = picked_ref
+            selection_info.text = f"Selected: Alibre Edge [{picked_ref}]"
 
+            # Check if an edge-picking session is currently active
+            if state.picking_child is not None and state.picking_textarea is not None:
+                # 1. Prevent duplicate selection
+                if picked_ref in state.picking_edges:
+                    ui.notify(f"Edge [{picked_ref}] is already in the chain.", color="warning", position="top")
+                    update_cad_plot()
+                    return
+
+                # 2. Enforce Outer Loop check (Corner Peel / Open Paths)
+                if isinstance(state.picking_child, CornerPeelChild):
+                    if not is_edge_on_outer_loop(state.active_parent, picked_ref):
+                        ui.notify(f"Rejected: Edge [{picked_ref}] is not on the outer boundary!", color="negative", position="top")
+                        update_cad_plot()
+                        return
+
+                # 3. Find matching segments in active parent geometry
+                matching_segs = [
+                    s for s in state.active_parent.segments
+                    if str(getattr(s, "e", None) or getattr(s, "i", "")) == picked_ref
+                ]
+                if not matching_segs:
+                    ui.notify(f"No geometric data found for edge [{picked_ref}].", color="warning", position="top")
+                    update_cad_plot()
+                    return
+
+                new_segs = [serialize_segment(s) for s in matching_segs]
+                tol = 0.05  # 50 micron connection tolerance
+
+                # 4. First edge: enters without a connectivity check
+                if not state.picking_segments:
+                    state.picking_segments.extend(new_segs)
+                    state.picking_edges.append(picked_ref)
+                    state.picking_textarea.value = "\n".join(state.picking_edges)
+                    ui.notify(f"Started chain with [{picked_ref}]", color="positive", position="top")
+
+                else:
+                    # Current chain endpoints
+                    chain_start = state.picking_segments[0]["p0"]
+                    chain_end = state.picking_segments[-1]["p1"]
+
+                    # New edge endpoints
+                    new_start = new_segs[0]["p0"]
+                    new_end = new_segs[-1]["p1"]
+
+                    # A. Connects forward to the END of the chain
+                    if math.hypot(chain_end[0] - new_start[0], chain_end[1] - new_start[1]) <= tol:
+                        state.picking_segments.extend(new_segs)
+                        state.picking_edges.append(picked_ref)
+                        state.picking_textarea.value = "\n".join(state.picking_edges)
+                        ui.notify(f"Appended [{picked_ref}] to end", color="positive", position="top")
+
+                    # B. Connects reversed to the END of the chain
+                    elif math.hypot(chain_end[0] - new_end[0], chain_end[1] - new_end[1]) <= tol:
+                        rev_segs = [reverse_segment_dict(s) for s in reversed(new_segs)]
+                        state.picking_segments.extend(rev_segs)
+                        state.picking_edges.append(picked_ref)
+                        state.picking_textarea.value = "\n".join(state.picking_edges)
+                        ui.notify(f"Appended [{picked_ref}] (reversed) to end", color="positive", position="top")
+
+                    # C. Connects forward to the START of the chain
+                    elif math.hypot(chain_start[0] - new_end[0], chain_start[1] - new_end[1]) <= tol:
+                        state.picking_segments = new_segs + state.picking_segments
+                        state.picking_edges.insert(0, picked_ref)
+                        state.picking_textarea.value = "\n".join(state.picking_edges)
+                        ui.notify(f"Prepended [{picked_ref}] to start", color="positive", position="top")
+
+                    # D. Connects reversed to the START of the chain
+                    elif math.hypot(chain_start[0] - new_start[0], chain_start[1] - new_start[1]) <= tol:
+                        rev_segs = [reverse_segment_dict(s) for s in reversed(new_segs)]
+                        state.picking_segments = rev_segs + state.picking_segments
+                        state.picking_edges.insert(0, picked_ref)
+                        state.picking_textarea.value = "\n".join(state.picking_edges)
+                        ui.notify(f"Prepended [{picked_ref}] (reversed) to start", color="positive", position="top")
+
+                    # E. Not connected
+                    else:
+                        ui.notify(
+                            f"Rejected: [{picked_ref}] does not connect to the start or end of the current chain!",
+                            color="warning",
+                            position="top"
+                        )
+
+            update_cad_plot()
+            
         def clear_selection() -> None:
             state.active_parent.selected_edge_ref = None
             state.selected_edge_id = None
@@ -1851,10 +2468,6 @@ def main_page() -> None:
                         if p.ref_origin is None or p.ref_origin not in ref_options:
                             p.ref_origin = RefOrigin.NONE
 
-                        # Safe fallback: guarantee value exists in ref_options
-                        # if p.ref_origin not in ref_options:
-                        #     p.ref_origin = RefOrigin.LOWER_LEFT
-
                         def on_ref_origin_change( e: events.ValueChangeEventArguments) -> None:
                             #lambda e, p_obj=p: (
                             p.ref_origin = str(e.value)
@@ -1896,6 +2509,18 @@ def main_page() -> None:
                             label="Rot (°)",
                             on_change=on_rotation_change
                         ).classes("w-24").props("dense outlined dark")
+
+                        # WCS Selector (G54 - G59)
+                        def on_wcs_change(e: events.ValueChangeEventArguments) -> None:
+                            p.wcs = str(e.value)
+                            refresh_ui()
+
+                        ui.select(
+                            WCS_OPTIONS,
+                            value=p.wcs,
+                            label="WCS",
+                            on_change=on_wcs_change
+                        ).classes("w-20").props("dense outlined dark")                        
 
                 # CHILDREN CONTAINER
                 with ui.column().classes("w-full gap-2 q-mt-xs pl-3 border-l-2 border-indigo-500/30"):
@@ -2034,10 +2659,19 @@ def main_page() -> None:
                         curVal = getattr(adv_obj, fDef.name, fDef.default)
 
                         if fDef.field_type == FieldType.NUMBER:
-                            ui.number(fDef.label, value=curVal, on_change=lambda e, attr=fDef.name: setattr(adv_obj, attr, float(e.value or 0.0))).classes("w-full").props("dense outlined dark")
+                            ui.number(fDef.label, value=curVal,
+                                      on_change=lambda e, attr=fDef.name: setattr(adv_obj, attr, float(e.value or 0.0))
+                                      ).classes("w-full").props("dense outlined dark")
 
                         elif fDef.field_type == FieldType.SELECT:
-                            ui.select(fDef.options or [], value=curVal, label=fDef.label, on_change=lambda e, attr=fDef.name: setattr(adv_obj, attr, str(e.value or 0.0))).classes("w-full").props("dense outlined dark")
+                            ui.select(fDef.options or [], value=curVal, label=fDef.label,
+                                      on_change=lambda e, attr=fDef.name: setattr(adv_obj, attr, str(e.value or 0.0))
+                                      ).classes("w-full").props("dense outlined dark")
+
+                        elif fDef.field_type == FieldType.TEXTAREA:
+                            ui.textarea(fDef.label, value=curVal,
+                                        on_change=lambda e, attr=fDef.name: setattr(adv_obj, attr, str(e.value or ""))
+                                        ).classes("w-full font-mono text-xs").props("dense outlined dark rows=3")                            
 
                 def on_dialog_done() -> None:
                     dialog.close()
@@ -2076,20 +2710,72 @@ def main_page() -> None:
                 # 3. Automatically switch to the "CAM Verification" tab
                 tabs.set_value(tab_cam)
 
-            elif action_id == "use_picked_edge":
-                if state.active_parent.selected_edge_ref is None:
-                    ui.notify(
-                        "Please click an edge in the CAD view first!",
-                        color="warning"
-                    )
-                    return
-                if hasattr(rChile, "target_edge_id"):
-                    rChile.target_edge_id = int(state.active_parent.selected_edge_ref)
-                    ui.notify(
-                        f"Assigned edge [{state.active_parent.selected_edge_ref}] to operation.",
-                        color="info"
-                    )
-                    refresh_ui()
+            # elif action_id == "use_picked_edge":
+            #     if state.active_parent.selected_edge_ref is None:
+            #         ui.notify(
+            #             "Please click an edge in the CAD view first!",
+            #             color="warning"
+            #         )
+            #         return
+            #     if hasattr(rChile, "target_edge_id"):
+            #         rChile.target_edge_id = int(state.active_parent.selected_edge_ref)
+            #         ui.notify(
+            #             f"Assigned edge [{state.active_parent.selected_edge_ref}] to operation.",
+            #             color="info"
+            #         )
+            #         refresh_ui()
+
+            # --- camGui.py: inside handle_child_action -> elif action_id == "pick_edges": ---
+
+            elif action_id == "pick_edges":
+                if not hasattr(rChile, "selected_edges"):
+                    setattr(rChile, "selected_edges", [])
+                if not hasattr(rChile, "selected_segments"):
+                    setattr(rChile, "selected_segments", [])
+
+                # 1. Switch to CAD view
+                tabs.set_value(tab_cad)
+
+                # 2. Setup picking session in state
+                state.picking_child = rChile
+                state.picking_edges = list(getattr(rChile, "selected_edges", []))
+                state.picking_segments = list(getattr(rChile, "selected_segments", []))
+
+                # 3. Open seamless dialog on the left edge
+                with ui.dialog().props("seamless position=left") as dialog:
+                    with ui.card().classes("w-72 bg-zinc-900 border-2 border-indigo-500 p-3 shadow-2xl ml-4"):
+                        with ui.row().classes("w-full items-center justify-between"):
+                            ui.label(f"Edges: {rChile.op_name}").classes("text-xs font-bold text-zinc-100 truncate")
+                            ui.badge("Click CAD Edges", color="amber").props("text-color=black size=xs")
+
+                        txt_edges = ui.textarea(
+                            label="Selected Edge Labels",
+                            value="\n".join(state.picking_edges)
+                        ).classes("w-full font-mono text-xs bg-zinc-950").props("outlined dark rows=6 readonly")
+
+                        state.picking_textarea = txt_edges
+
+                        with ui.row().classes("w-full justify-between items-center q-mt-xs"):
+                            def on_clear() -> None:
+                                state.picking_edges.clear()
+                                state.picking_segments.clear()
+                                txt_edges.value = ""
+
+                            ui.button("Clear", on_click=on_clear).props("dense flat size=xs color=grey")
+
+                            def on_done() -> None:
+                                setattr(rChile, "selected_edges", list(state.picking_edges))
+                                setattr(rChile, "selected_segments", list(state.picking_segments))
+                                state.picking_child = None
+                                state.picking_textarea = None
+                                dialog.close()
+                                saved_edges = getattr(child, "selected_edges", [])
+                                ui.notify(f"Saved {len(saved_edges)} edge(s) to {child.op_name}.", color="info")
+                                refresh_ui()
+
+                            ui.button("Done", on_click=on_done).props("dense size=xs color=primary")
+
+                dialog.open()                                
 
     refresh_ui()
 
