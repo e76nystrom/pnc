@@ -1,6 +1,7 @@
 from dataclasses import dataclass # , field
 from enum import Enum, auto
 import math
+import matplotlib.pyplot as plt
 from typing import List, Optional, Tuple # , NamedTuple
 from shapely.geometry import (
     GeometryCollection,
@@ -721,72 +722,74 @@ def generate_gcode(
 
   return gcode_text
 
-import matplotlib.pyplot as plt
+# def hsmRun(pocket_points, direct_islands, fig: Optional[plt.Figure] = None):
+#
+#     poly_finish, center_spirals, peel_moves, total_swept, master_moves = \
+#         plan_hsm_pocket(
+#             raw_outer=pocket_points,
+#             raw_holes=direct_islands,
+#             tool_radius=1.0,
+#             stock_allowance=0.2,
+#             stepover=0.5,
+#             cut_mode="climb",
+#             min_spiral_radius=2.5,
+#             retract_between_trains=False,  # False = stay low at micro_lift_z; True = jump to Z_safe
+#         )
+#
+#     # 2. Verify visually in Matplotlib
+#     plot_hsm_pocket(
+#         raw_outer=pocket_points,
+#         poly_finish=poly_finish,
+#         center_spirals=center_spirals,
+#         peel_moves=peel_moves,
+#         total_swept=total_swept,
+#         raw_holes=direct_islands,
+#         cut_mode="climb",
+#         show_legend=False,
+#         fig=fig,
+#     )
+#
+#     # 3. Export G-code from master_moves
+#     gcode = generate_gcode(
+#         master_moves=master_moves,
+#         z_top=0.0,
+#         z_bottom=-4.0,
+#         z_stepdown=2.0,
+#         z_safe=5.0,
+#         feed_rough=1000.0,
+#         feed_finish=600.0,
+#         feed_plunge=250.0,
+#         spindle_rpm=12000,
+#         enable_arc_fitting=True,       # True = emit G2/G3 arcs; False = emit raw G1 segments
+#         arc_tolerance=0.005,
+#         output_file="pocket_test.nc",
+#     )
+#     print(f"Generated {len(gcode.splitlines())} lines of G-code.")
 
-def hsmRun(pocket_points, direct_islands, fig: Optional[plt.Figure] = None):
-
-    poly_finish, center_spirals, peel_moves, total_swept, master_moves = \
-        plan_hsm_pocket(
-            raw_outer=pocket_points,
-            raw_holes=direct_islands,
-            tool_radius=1.0,
-            stock_allowance=0.2,
-            stepover=0.5,
-            cut_mode="climb",
-            min_spiral_radius=2.5,
-            retract_between_trains=False,  # False = stay low at micro_lift_z; True = jump to Z_safe
-        )
-
-    # 2. Verify visually in Matplotlib
-    plot_hsm_pocket2(
-        raw_outer=pocket_points,
-        poly_finish=poly_finish,
-        center_spirals=center_spirals,
-        peel_moves=peel_moves,
-        total_swept=total_swept,
-        raw_holes=direct_islands,
-        cut_mode="climb",
-        show_legend=False,
-        fig=fig,
-    )
-
-    # 3. Export G-code from master_moves
-    gcode = generate_gcode(
-        master_moves=master_moves,
-        z_top=0.0,
-        z_bottom=-4.0,
-        z_stepdown=2.0,
-        z_safe=5.0,
-        feed_rough=1000.0,
-        feed_finish=600.0,
-        feed_plunge=250.0,
-        spindle_rpm=12000,
-        enable_arc_fitting=True,       # True = emit G2/G3 arcs; False = emit raw G1 segments
-        arc_tolerance=0.005,
-        output_file="pocket_test.nc",
-    )
-    print(f"Generated {len(gcode.splitlines())} lines of G-code.")
-
-def plot_hsm_pocket2(
+def plot_hsm_pocket(
         raw_outer: List[Point],
-        poly_finish: Polygon,
+        poly_finish: BaseGeometry,
         center_spirals: List[List[Point]],
         peel_moves: List[ToolMove],
-        total_swept: Polygon,
+        total_swept: BaseGeometry,
         raw_holes: Optional[List[List[Point]]] = None,
         cut_mode: str = "climb",
         show_legend: bool = False,
         fig: plt.Figure | None = None,  # <-- 1. Accept NiceGUI's figure
+        clear_fig: bool = True,
 ):
     # fig, ax = plt.subplots(figsize=(9, 9))
 
     # Use NiceGUI's embedded figure if provided, else create standalone
     if fig is not None:
         xFig = fig
-        xFig.clear()
-        xFig.patch.set_facecolor("#18181b")
-        ax = xFig.add_subplot(111)
-        ax.set_facecolor("#18181b")
+        if clear_fig:
+            xFig.clear()
+            xFig.patch.set_facecolor("#18181b")
+            ax = xFig.add_subplot(111)
+            ax.set_facecolor("#18181b")
+        else:
+            ax = xFig.gca()
     else:
         xFig, ax = plt.subplots(figsize=(9, 9))
 
@@ -814,10 +817,11 @@ def plot_hsm_pocket2(
         ax.plot(hx, hy, "k-", linewidth=2.0)
 
     # 2. Finish Pass Paths (Green Dashed)
-    finish_polys = (
-        list(poly_finish.geoms)
-        if isinstance(poly_finish, MultiPolygon)
-        else [poly_finish]
+    finish_polys: List[Polygon] = (
+        [p for p in poly_finish.geoms if isinstance(p, Polygon)]
+        if isinstance(poly_finish, (MultiPolygon, GeometryCollection))
+        else [poly_finish] if isinstance(poly_finish, Polygon)
+        else []
     )
     for p_idx, fp in enumerate(finish_polys):
         fx, fy = fp.exterior.xy
@@ -826,6 +830,18 @@ def plot_hsm_pocket2(
         for interior in fp.interiors:
             ix, iy = interior.xy
             ax.plot(ix, iy, "g--", linewidth=1.5)
+    # finish_polys = (
+    #     list(poly_finish.geoms)
+    #     if isinstance(poly_finish, MultiPolygon)
+    #     else [poly_finish]
+    # )
+    # for p_idx, fp in enumerate(finish_polys):
+    #     fx, fy = fp.exterior.xy
+    #     lbl = "Finish Pass Path" if p_idx == 0 else None
+    #     ax.plot(fx, fy, "g--", linewidth=1.5, label=lbl)
+    #     for interior in fp.interiors:
+    #         ix, iy = interior.xy
+    #         ax.plot(ix, iy, "g--", linewidth=1.5)
 
     # 3. Circular Center Spirals (Blue)
     for idx, spiral in enumerate(center_spirals):
@@ -852,10 +868,11 @@ def plot_hsm_pocket2(
             added_cut_lbl = True
 
     # 5. Total Swept Tool Area (Shaded, leaving islands white)
-    swept_polys = (
-        list(total_swept.geoms)
-        if isinstance(total_swept, MultiPolygon)
-        else [total_swept]
+    swept_polys: List[Polygon] = (
+        [p for p in total_swept.geoms if isinstance(p, Polygon)]
+        if isinstance(total_swept, (MultiPolygon, GeometryCollection))
+        else [total_swept] if isinstance(total_swept, Polygon)
+        else []
     )
     for idx, sp in enumerate(swept_polys):
         if not sp.is_empty:
@@ -865,6 +882,19 @@ def plot_hsm_pocket2(
             for interior in sp.interiors:
                 ix, iy = interior.xy
                 ax.fill(ix, iy, color="white", alpha=1.0)
+    # swept_polys = (
+    #     list(total_swept.geoms)
+    #     if isinstance(total_swept, MultiPolygon)
+    #     else [total_swept]
+    # )
+    # for idx, sp in enumerate(swept_polys):
+    #     if not sp.is_empty:
+    #         px, py = sp.exterior.xy
+    #         lbl = "Swept Tool Coverage" if idx == 0 else None
+    #         ax.fill(px, py, color="#1f77b4", alpha=0.15, label=lbl)
+    #         for interior in sp.interiors:
+    #             ix, iy = interior.xy
+    #             ax.fill(ix, iy, color="white", alpha=1.0)
 
     ax.set_aspect("equal")
     ax.grid(True, linestyle=":", alpha=0.6)
