@@ -808,4 +808,4 @@ def splitArcIntoQuadrants(center: List[float],
             "radius": radius,
             "direction": direction,
         })
-    return sub_
+    return sub_arcs

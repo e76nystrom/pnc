@@ -449,6 +449,9 @@ def run_pocket_cam(parent: FaceSetupParent, child: PocketChild) -> None:
 
 # --- camGui.py: inside # 5. ACTION CALLBACKS & TEMPLATE REGISTRY ---
 
+from newCorner import plan_hsm_edge_peel
+from AlibreJson import arc_to_segments
+
 def run_corner_peel_cam(parent: FaceSetupParent, child: CornerPeelChild) -> None:
     """Stub callback to compute corner/edge peel toolpaths and generate G-code."""
     if not child.selected_segments:
@@ -463,6 +466,13 @@ def run_corner_peel_cam(parent: FaceSetupParent, child: CornerPeelChild) -> None
 
     # Access fixtures and clamps as keepout polygons
     keepout_polys = parent.fixture_child.polygons
+    keepout: list[list[Point]] = []
+    for polygon in keepout_polys:
+        p: list[Point] = []
+        for x, y in polygon:
+            p.append(Point(x, y))
+        keepout.append(p)
+
     keepout_margin = parent.fixture_child.keepout_margin
 
     # Access cutter parameters
@@ -477,6 +487,42 @@ def run_corner_peel_cam(parent: FaceSetupParent, child: CornerPeelChild) -> None
     # 3. Call plot_hsm_edge_peel(..., fig=state.cam_plot.figure)
     # 4. Call generate_gcode(...)
     # --------------------------------------------------------------------------
+
+    corner_points: list[Point] = []
+    for segment in child.selected_segments:
+        segType = segment["type"]
+        if segType  == "LINE":
+            p1: Point = segment["p1"]
+            corner_points.append(p1)
+
+        elif segType == "ARC":
+            p0 = segment["p0"]
+            p1 = segment["p1"]
+            center = segment["center"]
+            radius = segment["radius"]
+            arcSeg = arc_to_segments(p0, p1, center, radius)
+            corner_points.extend(arcSeg)
+
+    stock_box, finish_line, peel_moves, total_swept, master_moves, keepouts = plan_hsm_edge_peel(
+        open_curve=corner_points,
+        stock_bounds=stock_bounds,
+        tool_radius=tool_radius,
+        stock_allowance=0.2,
+        stepover=stepover,
+        cut_mode=cut_mode,
+        use_micro_lift=True,
+        keepout_polygons=keepout,
+        keepout_margin=keepout_margin,
+    )
+
+    gcode = generate_gcode(
+        master_moves=master_moves,
+        z_top=0.0,
+        z_bottom=-6.0,
+        z_stepdown=3.0,
+        enable_arc_fitting=True,
+        output_file="corner_round.nc",
+    )
 
     # Automatically switch to the "CAM Verification" tab
     if state.tabs and state.tab_cam:
@@ -1139,6 +1185,7 @@ def build_plotly_figure() -> go.Figure:
     # 2. Draw CAD Geometry (from parent.segments if present, else fallback)
     if parent.segments:
         for seg in parent.segments:
+            seg.prt()
             # Safe edge identifier lookup
             edge_ref = str(getattr(seg, "e", None) or getattr(seg, "i", "unknown"))
             is_selected = (parent.selected_edge_ref == edge_ref)
@@ -1174,20 +1221,50 @@ def build_plotly_figure() -> go.Figure:
                 a0 = math.atan2(p0y - cy, p0x - cx)
                 a1 = math.atan2(p1y - cy, p1x - cx)
 
-                direction = getattr(seg, "direction", getattr(seg, "dir", 1))
-                sweep = (a1 - a0) if direction == 1 else (a0 - a1)
-                sweep = (sweep + 2 * math.pi) % (2 * math.pi)
-                if direction != 1:
-                    sweep = -sweep
+                # Determine direction string or enum (CCW vs CW)
+                dir_val = getattr(seg, "direction", getattr(seg, "dir", 1))
+                is_ccw = (dir_val == 1 or str(dir_val).upper() in ("CCW", "2"))
+
+                # Calculate signed sweep ensuring it stays within <= 90 deg (quadrant)
+                if is_ccw:
+                    sweep = (a1 - a0) % (2.0 * math.pi)
+                else:
+                    sweep = -((a0 - a1) % (2.0 * math.pi))
+
+                # If numerical wrap caused sweep to exceed 180 deg, take the true <= 90 deg quadrant sweep
+                if abs(sweep) > math.pi:
+                    sweep = sweep - (2.0 * math.pi) if sweep > 0 else sweep + (2.0 * math.pi)
 
                 xs, ys = [], []
-                for step in range(11):
-                    theta = a0 + (step / 10.0) * sweep
+                for step in range(16):
+                    theta = a0 + (step / 15.0) * sweep
                     xs.append(cx + radius * math.cos(theta))
                     ys.append(cy + radius * math.sin(theta))
 
                 info_text = f"<b>Arc</b> [{edge_ref}]<br>Radius={radius:.2f}mm"
                 mode = "lines+markers"
+            # else:  # Arc (<= 90 deg quadrant arc)
+            #     cx = seg.c.x if hasattr(seg.c, "x") else seg.c[0]
+            #     cy = seg.c.y if hasattr(seg.c, "y") else seg.c[1]
+            #     radius = getattr(seg, "r", getattr(seg, "radius", 0.0))
+
+            #     a0 = math.atan2(p0y - cy, p0x - cx)
+            #     a1 = math.atan2(p1y - cy, p1x - cx)
+
+            #     direction = getattr(seg, "direction", getattr(seg, "dir", 1))
+            #     sweep = (a1 - a0) if direction == 1 else (a0 - a1)
+            #     sweep = (sweep + 2 * math.pi) % (2 * math.pi)
+            #     if direction != 1:
+            #         sweep = -sweep
+
+            #     xs, ys = [], []
+            #     for step in range(11):
+            #         theta = a0 + (step / 10.0) * sweep
+            #         xs.append(cx + radius * math.cos(theta))
+            #         ys.append(cy + radius * math.sin(theta))
+
+            #     info_text = f"<b>Arc</b> [{edge_ref}]<br>Radius={radius:.2f}mm"
+            #     mode = "lines+markers"
 
             fig.add_trace(go.Scatter(
                 x=xs, y=ys,
@@ -2769,7 +2846,7 @@ def main_page() -> None:
                                 state.picking_child = None
                                 state.picking_textarea = None
                                 dialog.close()
-                                saved_edges = getattr(child, "selected_edges", [])
+                                saved_edges = getattr(rChile, "selected_edges", [])
                                 ui.notify(f"Saved {len(saved_edges)} edge(s) to {child.op_name}.", color="info")
                                 refresh_ui()
 
