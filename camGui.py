@@ -5,27 +5,29 @@ Configured for Port: 8084
 """
 import copy, json, math #, os
 
-import matplotlib.patches as patches
-import matplotlib.pyplot as plt
+import matplotlib.patches   as patches
+import matplotlib.pyplot    as plt
 import plotly.graph_objects as go  # type: ignore[import-untyped]
-import tkinter as tk
+import tkinter              as tk
 
-from AlibreJson import (GET_PART, GET_FIXTURE, GET_CLAMPS, GET_CUSTOM_REF, PING_BRIDGE,
-                        callAlibreDLL, jsonToInternal, setup, sortPockets, # , camTest
-                        jsonPretty, format_points_only)
+from AlibreJson  import (GET_PART, GET_FIXTURE, GET_CLAMPS, GET_CUSTOM_REF, PING_BRIDGE,
+                         callAlibreDLL, jsonToInternal, setup, sortPockets, # , camTest
+                         jsonPretty, format_points_only)
 from dataclasses import dataclass, field
-from geometry import Arc, Line, MIN_DIST, Point
-from hsmClearing import plan_hsm_pocket, plot_hsm_pocket, generate_gcode, PathSegment
-from json import JSONDecodeError
-from math import hypot
-from nicegui import events, run, ui
-from pathlib import Path
-from sys import stdout
-from tkinter import filedialog
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from geometry    import Arc, Line, MIN_DIST, Point
+from hsmClearing import plan_hsm_pocket, plot_hsm_pocket, generate_gcode, PathSegment, SegmentType
+from json        import JSONDecodeError
+from math        import hypot
+from newCorner   import extend_open_line
+from nicegui     import events, run, ui
+from pathlib     import Path
+from points      import addPoints
+from shapely.geometry import LineString, MultiLineString
+from shapely.ops import linemerge
+from sys         import stdout
+from tkinter     import filedialog
+from typing      import Any, Callable, Dict, List, Optional, Tuple, Union
 # from typing import reveal_type
-
-from points import addPoints
 
 # ==============================================================================
 # 1. TABLE-DRIVEN CONSTANTS (CHEAT SHEET & TYPO PREVENTION)
@@ -35,6 +37,7 @@ class OpType:
     POCKET      = "POCKET"
     CORNER_PEEL = "CORNER_PEEL"
     FINISH_WALL = "FINISH_WALL"
+    OPEN_PATH   = "OPEN_PATH"
 
 class FieldType:
     NUMBER   = "number"
@@ -46,6 +49,7 @@ class CardColor:
     POCKET      = "text-emerald-400"
     CORNER_PEEL = "text-amber-400"
     FINISH_WALL = "text-green-400"
+    OPEN_PATH   = "text-cyan-400"    
     FIXTURE     = "text-red-400"
 
 class InputWidth:
@@ -226,33 +230,6 @@ class CornerPeelChild:
         edge_count = len(self.selected_edges)
         return f"{chain_count} Corner(s) ({edge_count} Edges), R={self.tool_radius:.1f}mm, {self.cut_mode}"    
 
-# @dataclass
-# class CornerPeelChild:
-#     """Machining Child: Constant-engagement edge/corner peeling."""
-#     op_name: str = ""
-#     target_edge_id: Optional[int] = None
-#     selected_edges: List[str] = field(default_factory=list)
-#     selected_segments: List[Dict[str, Any]] = field(default_factory=list)    
-#     tool_radius: float = 3.0
-#     stock_allowance: float = 0.2
-#     stepover: float = 1.2
-#     cut_mode: str = "climb"
-#     is_expanded: bool = True
-#     advanced: AdvancedMachiningParams = field(default_factory=AdvancedMachiningParams)
-
-#     def to_command_string(self) -> str:
-#         edges_str = ",".join(self.selected_edges) if self.selected_edges else "NONE"
-#         return (
-#             f"  CORNER_PEEL edges=[{edges_str}] tool_r={self.tool_radius:.2f} "
-#             f"stepover={self.stepover:.2f} mode={self.cut_mode} "
-#             f"RPM={self.advanced.spindle_rpm} F_ROUGH={self.advanced.feed_rough:.0f}"
-#         )
-
-#     def summary_text(self) -> str:
-#         cnt = len(self.selected_edges)
-#         edge_summary = f"{cnt} Edge(s)" if cnt > 0 else "No Edges"
-#         return f"{edge_summary}, R={self.tool_radius:.1f}mm, {self.cut_mode}"    
-
 @dataclass
 class FinishWallChild:
     """Machining Child: Full-depth tangential arc finish profiling."""
@@ -268,7 +245,45 @@ class FinishWallChild:
     def summary_text(self) -> str:
         return f"Tool R={self.tool_radius:.1f}mm, F={self.feed_finish:.0f}"
 
-MachiningChild = Union[PocketChild, CornerPeelChild, FinishWallChild]
+# --- camGui.py: inside 3. CHILD OPERATIONS ---
+
+@dataclass
+class OpenPathChild:
+    """Machining Child: Single-width cut along open profile chains (notches, flats, profiles)."""
+    op_name: str = ""
+    selected_chains: List[List[Dict[str, Any]]] = field(default_factory=list)
+    selected_chains_labels: List[List[str]] = field(default_factory=list)
+    tool_radius: float = 3.0
+    cut_side: str = "left"          # "left", "right", or "on-line"
+    lead_extension: float = 4.0     # Tangential plunge/exit extension into open air (mm)
+    cut_mode: str = "climb"
+    is_expanded: bool = True
+    advanced: AdvancedMachiningParams = field(default_factory=AdvancedMachiningParams)
+
+    @property
+    def selected_edges(self) -> List[str]:
+        return [lbl for chain in self.selected_chains_labels for lbl in chain]
+
+    @property
+    def selected_segments(self) -> List[Dict[str, Any]]:
+        return [seg for chain in self.selected_chains for seg in chain]
+
+    def to_command_string(self) -> str:
+        chains_summary = ";".join(
+            [",".join(ch) for ch in self.selected_chains_labels if ch]
+        ) or "NONE"
+        return (
+            f"  OPEN_PATH chains=[{chains_summary}] tool_r={self.tool_radius:.2f} "
+            f"side={self.cut_side} ext={self.lead_extension:.2f} mode={self.cut_mode} "
+            f"RPM={self.advanced.spindle_rpm} F={self.advanced.feed_rough:.0f}"
+        )
+
+    def summary_text(self) -> str:
+        chain_count = len([c for c in self.selected_chains_labels if c])
+        edge_count = len(self.selected_edges)
+        return f"{chain_count} Path(s) ({edge_count} Edges), R={self.tool_radius:.1f}mm, Side={self.cut_side}"
+
+MachiningChild = Union[PocketChild, CornerPeelChild, FinishWallChild, OpenPathChild]
 
 def serialize_segment(seg: Union[Line, Arc]) -> Dict[str, Any]:
     """Serializes a Line or Arc segment to a dictionary in machine coordinates."""
@@ -556,85 +571,6 @@ def run_corner_peel_cam(parent: FaceSetupParent, child: CornerPeelChild) -> None
 
     if state.cam_plot:
         state.cam_plot.update()
-        
-# def run_corner_peel_cam(parent: FaceSetupParent, child: CornerPeelChild) -> None:
-#     """Stub callback to compute corner/edge peel toolpaths and generate G-code."""
-#     if not child.selected_segments:
-#         ui.notify(f"No edges selected for {child.op_name}! Click 'Edges' to pick them first.", color="warning")
-#         return
-
-#     ui.notify(f"Calculating Corner Peel for {child.op_name}...", color="positive")
-#     print(f"Executing Corner Peel CAM for {child.op_name} with {len(child.selected_segments)} segment(s)...")
-
-#     # Access workpiece bounds in active machine coordinates
-#     stock_bounds = (parent.min_x, parent.min_y, parent.max_x, parent.max_y)
-
-#     # Access fixtures and clamps as keepout polygons
-#     keepout_polys = parent.fixture_child.polygons
-#     keepout: list[list[Point]] = []
-#     for polygon in keepout_polys:
-#         p: list[Point] = []
-#         for x, y in polygon:
-#             p.append(Point(x, y))
-#         keepout.append(p)
-
-#     keepout_margin = parent.fixture_child.keepout_margin
-
-#     # Access cutter parameters
-#     tool_radius = child.tool_radius
-#     stepover = child.stepover
-#     cut_mode = child.cut_mode
-
-#     # --------------------------------------------------------------------------
-#     # TODO: Connect your newCorner.py routines here:
-#     # 1. Discretize child.selected_segments into List[Point] open_curve
-#     # 2. Call plan_hsm_edge_peel(...)
-#     # 3. Call plot_hsm_edge_peel(..., fig=state.cam_plot.figure)
-#     # 4. Call generate_gcode(...)
-#     # --------------------------------------------------------------------------
-
-#     corner_points: list[Point] = []
-#     for segment in child.selected_segments:
-#         segType = segment["type"]
-#         if segType  == "LINE":
-#             p1: Point = segment["p1"]
-#             corner_points.append(p1)
-
-#         elif segType == "ARC":
-#             p0 = segment["p0"]
-#             p1 = segment["p1"]
-#             center = segment["center"]
-#             radius = segment["radius"]
-#             arcSeg = arc_to_segments(p0, p1, center, radius)
-#             corner_points.extend(arcSeg)
-
-#     stock_box, finish_line, peel_moves, total_swept, master_moves, keepouts = plan_hsm_edge_peel(
-#         open_curve=corner_points,
-#         stock_bounds=stock_bounds,
-#         tool_radius=tool_radius,
-#         stock_allowance=0.2,
-#         stepover=stepover,
-#         cut_mode=cut_mode,
-#         use_micro_lift=True,
-#         keepout_polygons=keepout,
-#         keepout_margin=keepout_margin,
-#     )
-
-#     gcode = generate_gcode(
-#         master_moves=master_moves,
-#         z_top=0.0,
-#         z_bottom=-6.0,
-#         z_stepdown=3.0,
-#         enable_arc_fitting=True,
-#         output_file="corner_round.nc",
-#     )
-
-#     # Automatically switch to the "CAM Verification" tab
-#     if state.tabs and state.tab_cam:
-#         state.tabs.set_value(state.tab_cam)
-
-#     if state.cam_plot:
-#         state.cam_plot.update()
 
 POCKET_TEMPLATE = OpTemplate(
     op_type=OpType.POCKET,
@@ -655,6 +591,10 @@ POCKET_TEMPLATE = OpTemplate(
     ],
 )
 
+# --- camGui.py: inside 5. ACTION CALLBACKS & TEMPLATE REGISTRY ---
+
+# pyrefly: ignore[unused-parameter]
+# noinspection unused-parameter
 def open_edges_dialog(parent: FaceSetupParent, child: MachiningChild) -> None:
     """Opens a seamless floating edge-selection dialog that captures CAD clicks."""
     if not hasattr(child, "selected_edges"):
@@ -719,27 +659,130 @@ CORNER_PEEL_TEMPLATE = OpTemplate(
     ],
 )
 
-# CORNER_PEEL_TEMPLATE = OpTemplate(
-#     op_type=OpType.CORNER_PEEL,
-#     title="Corner Peel",
-#     color=CardColor.CORNER_PEEL,
-#     child_cls=CornerPeelChild,
-#     fields=[
-#         FieldDef("tool_radius",     label="Tool R",  field_type=FieldType.NUMBER, default=3.0,           width=InputWidth.COMPACT),
-#         FieldDef("stepover",        label="Step",    field_type=FieldType.NUMBER, default=1.2,           width=InputWidth.COMPACT),
-#         FieldDef("cut_mode",        label="Mode",    field_type=FieldType.SELECT, default=CutMode.CLIMB, width=InputWidth.WIDE,
-#                  options=[CutMode.CLIMB, CutMode.ZIGZAG]),
-#     ],
-#     advanced_fields=STANDARD_ROUGH_ADVANCED,
-#     actions=[
-#         ActionDef("use_picked_edge", label="Use Picked Edge", color="warning", icon="touch_app"),
-#     ],
-# )
+def run_open_path_cam(parent: FaceSetupParent, child: OpenPathChild) -> None:
+    """Computes single-width slot/profile toolpaths with tangential air lead-in/out."""
+    active_chains = [c for c in getattr(child, "selected_chains", []) if c]
+    if not active_chains:
+        ui.notify(f"No edges selected for {child.op_name}! Click 'Edges' to pick them first.", color="warning")
+        return
+
+    ui.notify(f"Calculating {len(active_chains)} open path(s) for {child.op_name}...", color="positive")
+
+    all_master_moves: List[PathSegment] = []
+
+    for c_idx, corner_segs in enumerate(active_chains):
+        pts: List[Point] = []
+        for segment in corner_segs:
+            segType = segment["type"]
+            if segType == "LINE":
+                p1 = segment["p1"]
+                pts.append(Point(p1[0], p1[1]))
+            elif segType == "ARC":
+                p0 = segment["p0"]
+                p1 = segment["p1"]
+                center = segment["center"]
+                radius = segment["radius"]
+                arcSeg = arc_to_segments(p0, p1, center, radius)
+                pts.extend(arcSeg)
+
+        if len(pts) < 2:
+            continue
+
+        raw_line = LineString([(p.x, p.y) for p in pts])
+
+        # 1. Apply side offset if not on-line
+        offset_line: LineString
+        if child.cut_side in ("left", "right"):
+            offset = raw_line.parallel_offset(
+                child.tool_radius, side=child.cut_side, join_style="round"
+            )
+            # Resolve MultiLineString if curvature split the offset
+            if isinstance(offset, MultiLineString):
+                merged = linemerge(offset)
+                if isinstance(merged, LineString):
+                    offset_line = merged
+                else:
+                    # Pick the longest contiguous segment
+                    offset_line = max(offset.geoms, key=lambda g: g.length)
+            elif isinstance(offset, LineString):
+                offset_line = offset
+            else:
+                offset_line = raw_line
+
+            # Preserve start -> end traversal direction
+            d_same = math.hypot(offset_line.coords[0][0] - pts[0].x, offset_line.coords[0][1] - pts[0].y)
+            d_flip = math.hypot(offset_line.coords[-1][0] - pts[0].x, offset_line.coords[-1][1] - pts[0].y)
+            if d_flip < d_same:
+                offset_line = LineString(list(offset_line.coords)[::-1])
+        else:
+            offset_line = raw_line
+
+        # 2. Tangentially extend both ends into open air so cutter plunges outside stock
+        ext_line = extend_open_line(offset_line, child.lead_extension + child.tool_radius)
+
+        toolpath_pts = [Point(x, y) for x, y in ext_line.coords]
+
+        # Reverse if conventional milling is requested
+        if child.cut_mode == "conventional":
+            toolpath_pts.reverse()
+
+        all_master_moves.append(
+            PathSegment(
+                seg_type=SegmentType.FINISH_WALL,
+                points=toolpath_pts,
+                needs_retract_after=True,
+            )
+        )
+
+    # 3. Export unified G-code
+    gcode = generate_gcode(
+        master_moves=all_master_moves,
+        z_top=parent.z_top,
+        z_bottom=parent.z_bottom,
+        z_stepdown=child.advanced.z_stepdown,
+        feed_rough=child.advanced.feed_rough,
+        feed_finish=child.advanced.feed_finish,
+        feed_plunge=child.advanced.feed_plunge,
+        spindle_rpm=child.advanced.spindle_rpm,
+        enable_arc_fitting=True,
+        output_file="open_path.nc",
+    )
+
+    print(f"Generated {len(gcode.splitlines())} lines of G-code across {len(active_chains)} open path(s).")
+
+    if state.tabs and state.tab_cam:
+        state.tabs.set_value(state.tab_cam)
+
+    if state.cam_plot:
+        state.cam_plot.update()
+
+# --- camGui.py: inside 5. ACTION CALLBACKS & TEMPLATE REGISTRY ---
+
+OPEN_PATH_TEMPLATE = OpTemplate(
+    op_type=OpType.OPEN_PATH,
+    title="Open Path",
+    color=CardColor.OPEN_PATH,
+    child_cls=OpenPathChild,
+    fields=[
+        FieldDef("tool_radius",    label="Tool R",   field_type=FieldType.NUMBER, default=3.0, width=InputWidth.COMPACT),
+        FieldDef("cut_side",       label="Side",     field_type=FieldType.SELECT, default="left", width=InputWidth.NORMAL,
+                 options=["left", "right", "on-line"]),
+        FieldDef("lead_extension", label="Lead Ext", field_type=FieldType.NUMBER, default=4.0, width=InputWidth.COMPACT),
+        FieldDef("cut_mode",       label="Mode",     field_type=FieldType.SELECT, default=CutMode.CLIMB, width=InputWidth.NORMAL,
+                 options=[CutMode.CLIMB, "conventional"]),
+    ],
+    advanced_fields=STANDARD_ROUGH_ADVANCED,
+    actions=[
+        ActionDef("pick_edges", label="Edges", color="secondary", icon="format_list_bulleted"),
+        ActionDef("gen_gcode", label="G-Code", color="positive", icon="play_arrow", callback=run_open_path_cam),
+    ],
+)
 
 OP_TEMPLATES: Dict[str, OpTemplate] = {
     OpType.POCKET: POCKET_TEMPLATE,
     OpType.CORNER_PEEL: CORNER_PEEL_TEMPLATE,
-}
+    OpType.OPEN_PATH: OPEN_PATH_TEMPLATE,  # <-- Added here
+}        
 
 OP_CLASS_TO_TEMPLATE: Dict[type, OpTemplate] = {
     tmpl.child_cls: tmpl for tmpl in OP_TEMPLATES.values()
@@ -1352,28 +1395,6 @@ def build_plotly_figure() -> go.Figure:
 
                 info_text = f"<b>Arc</b> [{edge_ref}]<br>Radius={radius:.2f}mm"
                 mode = "lines+markers"
-            # else:  # Arc (<= 90 deg quadrant arc)
-            #     cx = seg.c.x if hasattr(seg.c, "x") else seg.c[0]
-            #     cy = seg.c.y if hasattr(seg.c, "y") else seg.c[1]
-            #     radius = getattr(seg, "r", getattr(seg, "radius", 0.0))
-
-            #     a0 = math.atan2(p0y - cy, p0x - cx)
-            #     a1 = math.atan2(p1y - cy, p1x - cx)
-
-            #     direction = getattr(seg, "direction", getattr(seg, "dir", 1))
-            #     sweep = (a1 - a0) if direction == 1 else (a0 - a1)
-            #     sweep = (sweep + 2 * math.pi) % (2 * math.pi)
-            #     if direction != 1:
-            #         sweep = -sweep
-
-            #     xs, ys = [], []
-            #     for step in range(11):
-            #         theta = a0 + (step / 10.0) * sweep
-            #         xs.append(cx + radius * math.cos(theta))
-            #         ys.append(cy + radius * math.sin(theta))
-
-            #     info_text = f"<b>Arc</b> [{edge_ref}]<br>Radius={radius:.2f}mm"
-            #     mode = "lines+markers"
 
             fig.add_trace(go.Scatter(
                 x=xs, y=ys,
@@ -1496,6 +1517,8 @@ def serialize_child(child: MachiningChild) -> Dict[str, Any]:
         op_type = OpType.POCKET
     elif isinstance(child, CornerPeelChild):
         op_type = OpType.CORNER_PEEL
+    elif isinstance(child, OpenPathChild):
+        op_type = OpType.OPEN_PATH        
     elif isinstance(child, FinishWallChild):
         op_type = OpType.FINISH_WALL
     else:
@@ -1862,202 +1885,6 @@ def main_page() -> None:
             # with ui.scroll_area().classes("w-full grow q-mt-sm pr-2"):
             #     recipe_container = ui.column().classes("w-full gap-3 justify-start no-wrap")
 
-        # ======================================================================
-        # LEFT COLUMN: Controls & Scrollable Job Recipe
-        # ======================================================================
-        # with ui.column().classes("w-5/12 h-full flex flex-col no-wrap bg-zinc-900/60 p-3 rounded-lg border border-zinc-800"):
-
-        #     # PINNED CONTROLS
-        #     with ui.column().classes("w-full gap-2 shrink-0 q-pb-sm border-b border-zinc-800"):
-
-        #         # 1. Alibre Actions (Inline label + select + execute)
-        #         with ui.row().classes("w-full items-center gap-2 no-wrap"):
-        #             ui.label("Alibre Design Actions:").classes("text-xs font-bold text-zinc-300 shrink-0")
-        #             query_select = ui.select(
-        #                 options=[GET_PART, GET_FIXTURE, GET_CLAMPS, GET_CUSTOM_REF, PING_BRIDGE],
-        #                 value=GET_PART,
-        #             ).classes("grow compact-control").props("dense outlined dark")
-
-        #             ui.button("Execute", on_click=lambda: execute_alibre_action(query_select.value)).props(
-        #                 "dense unelevated color=primary icon=play_arrow size=sm"
-        #             ).classes("h-8")
-
-        #         # 2. Targeting Row & Expand/Collapse
-        #         with ui.row().classes("w-full items-center justify-between q-mt-xs"):
-        #             active_target_label = ui.label(
-        #                 f"Targeting: PARENT #{state.active_parent_idx + 1} ({state.active_parent.face_name})"
-        #             ).classes("text-xs font-bold text-indigo-400 font-mono truncate")
-        #             with ui.row().classes("gap-1 shrink-0"):
-        #                 ui.button("Expand All", on_click=lambda: set_all_expanded(True)).props("dense flat size=xs text-color=zinc-400")
-        #                 ui.button("Collapse All", on_click=lambda: set_all_expanded(False)).props("dense flat size=xs text-color=zinc-400")
-
-        #         # 3. Operations Creation Toolbar (All items uniform 32px height)
-        #         with ui.row().classes("w-full gap-2 items-center bg-zinc-950/80 q-pa-xs rounded border border-zinc-800"):
-        #             ui.button("+ Face Setup", on_click=lambda: add_parent_face()).props(
-        #                 "dense outline size=sm color=primary icon=add"
-        #             ).classes("h-8")
-
-        #             ui.separator().props("vertical").classes("h-6")
-
-        #             # Standalone label outside the dropdown
-        #             ui.label("Select Pass:").classes("text-xs text-zinc-300 font-semibold shrink-0")
-
-        #             template_titles = [tmpl.title for tmpl in OP_TEMPLATES.values()]
-        #             pass_options = [""] + template_titles
-        #             title_to_template = {tmpl.title: tmpl for tmpl in OP_TEMPLATES.values()}
-
-        #             pass_select = ui.select(
-        #                 options=pass_options,
-        #                 value="",
-        #             ).classes("w-36 compact-control").props("dense outlined dark")
-
-        #             def on_add_pass_clicked() -> None:
-        #                 chosen_title = pass_select.value
-        #                 if chosen_title and chosen_title in title_to_template:
-        #                     target_tmpl = title_to_template[chosen_title]
-        #                     add_pass_to_active(target_tmpl.child_cls())
-        #                     pass_select.value = ""
-
-        #             ui.button("Add", icon="add", on_click=on_add_pass_clicked).props(
-        #                 "dense outline size=sm color=secondary"
-        #             ).classes("h-8")
-
-        #     # Scrolling Container for Parents & Children Cards
-        #     with ui.scroll_area().classes("w-full grow q-mt-sm pr-2"):
-        #         recipe_container = ui.column().classes("w-full gap-3")    
-
-    # ui.add_head_html("""
-    # <style>
-    #     .no-stepper input::-webkit-outer-spin-button,
-    #     .no-stepper input::-webkit-inner-spin-button {
-    #         -webkit-appearance: none !important;
-    #         margin: 0 !important;
-    #     }
-    #     .no-stepper input[type=number] {
-    #         -moz-appearance: textfield !important;
-    #     }
-    #     /* Tighten vertical spacing between items in all dropdown menus */
-    #     .q-menu .q-item {
-    #         min-height: 26px !important;
-    #         padding: 2px 8px !important;
-    #         font-size: 13px !important;
-    #     }    
-    # </style>
-    # """)
-
-    # # Title Bar
-    # with ui.row().classes("w-full items-center justify-between q-px-md q-py-xs bg-zinc-900 border-b border-zinc-800"):
-    #     with ui.row().classes("items-center gap-2"):
-    #         ui.icon("layers", color="primary").classes("text-2xl")
-    #         ui.label("CAM Recipe Builder").classes("text-h6 font-bold text-zinc-100")
-    #     status_label = ui.label(state.status_message).classes("text-caption text-zinc-400 font-mono")
-
-    # # Main Two-Column View
-    # with ui.row().classes("w-full h-[calc(100vh-65px)] no-wrap gap-4 q-pa-md"):
-
-    #     # ======================================================================
-    #     # LEFT COLUMN: Pinned Header + Scrollable Job Recipe
-    #     # ======================================================================
-    #     with ui.column().classes("w-5/12 h-full flex flex-col no-wrap bg-zinc-900/60 p-3 rounded-lg border border-zinc-800"):
-
-    #         # Asynchronous Windows File Dialog Handlers
-    #         async def on_save_clicked() -> None:
-    #             file_path = await run.io_bound(pick_save_file)
-    #             if not file_path:
-    #                 return
-    #             try:
-    #                 job_dict = serialize_job(state)
-    #                 with open(file_path, "w", encoding="utf-8") as f:
-    #                     tmp = format_points_only(jsonPretty(job_dict), max_points=None)
-    #                     f.write(tmp)
-    #                 filename = Path(file_path).name
-    #                 ui.notify(f"Saved: {filename}", color="positive", position="top")
-    #             except Exception as err:
-    #                 ui.notify(f"Save failed: {err}", color="negative", position="top")
-
-    #         async def on_load_clicked() -> None:
-    #             file_path = await run.io_bound(pick_open_file)
-    #             if not file_path:
-    #                 return
-    #             try:
-    #                 with open(file_path, "r", encoding="utf-8") as f:
-    #                     job_dict = json.load(f)
-    #                 deserialize_job(state, job_dict)
-    #                 refresh_ui()
-    #                 filename = Path(file_path).name
-    #                 ui.notify(f"Loaded: {filename}", color="info", position="top")
-    #             except Exception as err:
-    #                 ui.notify(f"Load failed: {err}", color="negative", position="top")
-
-    #         # Title Bar (Save & Open Horizontally on Top)
-    #         with ui.row().classes("w-full items-center justify-between q-px-md q-py-xs bg-zinc-900 border-b border-zinc-800"):
-    #             with ui.row().classes("items-center gap-2"):
-    #                 ui.icon("layers", color="primary").classes("text-xl")
-    #                 ui.label("CAM Recipe Builder").classes("text-h6 font-bold text-zinc-100")
-    #                 ui.separator().props("vertical").classes("q-mx-sm h-6")
-
-    #                 # Top-Line File Buttons
-    #                 ui.button("Save As...", icon="save", on_click=on_save_clicked).props("dense outline color=positive size=sm")
-    #                 ui.button("Open...", icon="folder_open", on_click=on_load_clicked).props("dense outline color=secondary size=sm")
-
-    #         status_label = ui.label(state.status_message).classes("text-caption text-zinc-400 font-mono")
-
-    #         # Pinned Controls
-    #         with ui.column().classes("w-full gap-2 shrink-0 q-pb-sm border-b border-zinc-800"):
-    #             ui.label("Alibre Design Actions").classes("text-subtitle2 font-bold text-zinc-300")
-
-    #             with ui.row().classes("w-full items-center gap-2 no-wrap"):
-    #                 query_select = ui.select(
-    #                     options=[GET_PART, GET_FIXTURE, GET_CLAMPS, GET_CUSTOM_REF, PING_BRIDGE],
-    #                     value=GET_PART,
-    #                 ).classes("grow").props("dense outlined dark")
-
-    #                 ui.button("Execute", on_click=lambda: execute_alibre_action(query_select.value)).props(
-    #                     "dense unelevated color=primary icon=play_arrow"
-    #                 )
-
-    #             # Centralized Creation Toolbar
-    #             with ui.row().classes("w-full items-center justify-between q-mt-xs"):
-    #                 active_target_label = ui.label(f"Targeting: PARENT #{state.active_parent_idx + 1} ({state.active_parent.face_name})").classes(
-    #                     "text-xs font-bold text-indigo-400 font-mono truncate"
-    #                 )
-    #                 with ui.row().classes("gap-1 shrink-0"):
-    #                     ui.button("Expand All", on_click=lambda: set_all_expanded(True)).props("dense flat size=xs text-color=zinc-400")
-    #                     ui.button("Collapse All", on_click=lambda: set_all_expanded(False)).props("dense flat size=xs text-color=zinc-400")
-
-    #             with ui.row().classes("w-full gap-2 items-center bg-zinc-950/80 q-pa-xs rounded border border-zinc-800"):
-    #                 ui.button("+ Face Setup", on_click=lambda: add_parent_face()).props("dense outline size=sm color=primary icon=add")
-
-    #                 # Generate options from OP_TEMPLATES starting with a blank entry
-    #                 template_titles = [tmpl.title for tmpl in OP_TEMPLATES.values()]
-    #                 pass_options = [""] + template_titles
-    #                 title_to_template = {tmpl.title: tmpl for tmpl in OP_TEMPLATES.values()}
-
-    #                 pass_select = ui.select(
-    #                     options=pass_options,
-    #                     value="",
-    #                     label="Select Pass",
-    #                 ).classes("w-40").props("dense outlined dark")
-
-    #                 def on_add_pass_clicked() -> None:
-    #                     chosen_title = pass_select.value
-    #                     if chosen_title and chosen_title in title_to_template:
-    #                         target_tmpl = title_to_template[chosen_title]
-    #                         # 1. Instantiate and add to active parent
-    #                         add_pass_to_active(target_tmpl.child_cls())
-    #                         # 2. Reset back to the blank item
-    #                         pass_select.value = ""
-
-    #                 ui.button("Add", icon="add", on_click=on_add_pass_clicked).props("dense outline size=sm color=secondary")
-                    
-    #                 # with ui.dropdown_button("+ Add Pass", icon="playlist_add").props("dense outline size=sm color=secondary"):
-    #                 #     with ui.dropdown_button("+ Add Pass", icon="playlist_add").props("dense outline size=sm color=secondary"):
-    #                 #         for tmpl in OP_TEMPLATES.values():
-    #                 #             ui.item(tmpl.title, on_click=lambda t=tmpl: add_pass_to_active(t.child_cls()))
-    #                     # ui.item("HSM Pocket", on_click=lambda: add_pass_to_active(PocketChild()))
-    #                     # ui.item("Corner Peel", on_click=lambda: add_pass_to_active(CornerPeelChild(target_edge_id=state.selected_edge_id)))
-    #                     # ui.item("Finish Wall", on_click=lambda: add_pass_to_active(FinishWallChild()))
-
             # Scrolling Container for Parents & Children Cards
             with ui.scroll_area().classes("w-full grow q-mt-sm pr-2"):
                 recipe_container = ui.column().classes("w-full gap-3")
@@ -2126,9 +1953,6 @@ def main_page() -> None:
                     state.cam_plot = cam_plot
 
                 # TAB 3: Script Output
-                # with ui.tab_panel(tab_code).classes("w-full h-full p-0 flex flex-col gap-2"):
-                #     ui.label("Control File Script (cmd arg1 ...):").classes("text-caption text-zinc-300 font-bold")
-                #     script_area = ui.textarea().classes("w-full grow font-mono text-xs bg-zinc-950").props("readonly outlined dark")
                 with ui.tab_panel(tab_code).classes("w-full h-full p-0 flex flex-col gap-2"):
                     ui.label("Serialized CAM Recipe (JSON):").classes("text-caption text-zinc-300 font-bold")
                     script_area = ui.textarea().classes("w-full grow font-mono text-xs bg-zinc-950").props("readonly outlined dark")
@@ -2211,7 +2035,7 @@ def main_page() -> None:
                         return
 
                 # 2. Enforce Outer Loop check for Corner Peel
-                if isinstance(state.picking_child, CornerPeelChild):
+                if isinstance(state.picking_child, (CornerPeelChild, OpenPathChild)):
                     if not is_edge_on_outer_loop(state.active_parent, picked_ref):
                         ui.notify(f"Rejected: [{picked_ref}] is not on the outer boundary!", color="negative", position="top")
                         update_cad_plot()
@@ -2292,104 +2116,7 @@ def main_page() -> None:
                             color="warning",
                             position="top"
                         )
-
             update_cad_plot()
-
-        # def on_edge_clicked(e: events.GenericEventArguments) -> None:
-        #     if not e.args or "points" not in e.args or not e.args["points"]:
-        #         return
-        #
-        #     pt_data = e.args["points"][0]
-        #     if "customdata" not in pt_data:
-        #         return
-        #
-        #     picked_ref = str(pt_data["customdata"])
-        #     state.active_parent.selected_edge_ref = picked_ref
-        #     selection_info.text = f"Selected: Alibre Edge [{picked_ref}]"
-        #
-        #     # Check if an edge-picking session is currently active
-        #     if state.picking_child is not None and state.picking_textarea is not None:
-        #         # 1. Prevent duplicate selection
-        #         if picked_ref in state.picking_edges:
-        #             ui.notify(f"Edge [{picked_ref}] is already in the chain.", color="warning", position="top")
-        #             update_cad_plot()
-        #             return
-        #
-        #         # 2. Enforce Outer Loop check (Corner Peel / Open Paths)
-        #         if isinstance(state.picking_child, CornerPeelChild):
-        #             if not is_edge_on_outer_loop(state.active_parent, picked_ref):
-        #                 ui.notify(f"Rejected: Edge [{picked_ref}] is not on the outer boundary!", color="negative", position="top")
-        #                 update_cad_plot()
-        #                 return
-        #
-        #         # 3. Find matching segments in active parent geometry
-        #         matching_segs = [
-        #             s for s in state.active_parent.segments
-        #             if str(getattr(s, "e", None) or getattr(s, "i", "")) == picked_ref
-        #         ]
-        #         if not matching_segs:
-        #             ui.notify(f"No geometric data found for edge [{picked_ref}].", color="warning", position="top")
-        #             update_cad_plot()
-        #             return
-        #
-        #         new_segs = [serialize_segment(s) for s in matching_segs]
-        #         tol = 0.05  # 50 micron connection tolerance
-        #
-        #         # 4. First edge: enters without a connectivity check
-        #         if not state.picking_segments:
-        #             state.picking_segments.extend(new_segs)
-        #             state.picking_edges.append(picked_ref)
-        #             state.picking_textarea.value = "\n".join(state.picking_edges)
-        #             ui.notify(f"Started chain with [{picked_ref}]", color="positive", position="top")
-        #
-        #         else:
-        #             # Current chain endpoints
-        #             chain_start = state.picking_segments[0]["p0"]
-        #             chain_end = state.picking_segments[-1]["p1"]
-        #
-        #             # New edge endpoints
-        #             new_start = new_segs[0]["p0"]
-        #             new_end = new_segs[-1]["p1"]
-        #
-        #             # A. Connects forward to the END of the chain
-        #             if math.hypot(chain_end[0] - new_start[0], chain_end[1] - new_start[1]) <= tol:
-        #                 state.picking_segments.extend(new_segs)
-        #                 state.picking_edges.append(picked_ref)
-        #                 state.picking_textarea.value = "\n".join(state.picking_edges)
-        #                 ui.notify(f"Appended [{picked_ref}] to end", color="positive", position="top")
-        #
-        #             # B. Connects reversed to the END of the chain
-        #             elif math.hypot(chain_end[0] - new_end[0], chain_end[1] - new_end[1]) <= tol:
-        #                 rev_segs = [reverse_segment_dict(s) for s in reversed(new_segs)]
-        #                 state.picking_segments.extend(rev_segs)
-        #                 state.picking_edges.append(picked_ref)
-        #                 state.picking_textarea.value = "\n".join(state.picking_edges)
-        #                 ui.notify(f"Appended [{picked_ref}] (reversed) to end", color="positive", position="top")
-        #
-        #             # C. Connects forward to the START of the chain
-        #             elif math.hypot(chain_start[0] - new_end[0], chain_start[1] - new_end[1]) <= tol:
-        #                 state.picking_segments = new_segs + state.picking_segments
-        #                 state.picking_edges.insert(0, picked_ref)
-        #                 state.picking_textarea.value = "\n".join(state.picking_edges)
-        #                 ui.notify(f"Prepended [{picked_ref}] to start", color="positive", position="top")
-        #
-        #             # D. Connects reversed to the START of the chain
-        #             elif math.hypot(chain_start[0] - new_start[0], chain_start[1] - new_start[1]) <= tol:
-        #                 rev_segs = [reverse_segment_dict(s) for s in reversed(new_segs)]
-        #                 state.picking_segments = rev_segs + state.picking_segments
-        #                 state.picking_edges.insert(0, picked_ref)
-        #                 state.picking_textarea.value = "\n".join(state.picking_edges)
-        #                 ui.notify(f"Prepended [{picked_ref}] (reversed) to start", color="positive", position="top")
-        #
-        #             # E. Not connected
-        #             else:
-        #                 ui.notify(
-        #                     f"Rejected: [{picked_ref}] does not connect to the start or end of the current chain!",
-        #                     color="warning",
-        #                     position="top"
-        #                 )
-        #
-        #     update_cad_plot()
             
         def clear_selection() -> None:
             state.active_parent.selected_edge_ref = None
@@ -2515,13 +2242,6 @@ def main_page() -> None:
             item = children.pop(idx)
             children.insert(new_idx, item)
             refresh_ui()
-
-    # def assign_edge_to_child(child: CornerPeelChild) -> None:
-    #     if state.selected_edge_id is None:
-    #         ui.notify("Please click an edge in the CAD view first!", color="warning", position="top")
-    #         return
-    #     child.target_edge_id = state.selected_edge_id
-    #     refresh_ui()
 
     def execute_alibre_action(action: str) -> None:
         resp = callAlibreDLL(action)
@@ -2953,7 +2673,7 @@ def main_page() -> None:
                 # 3. Automatically switch to the "CAM Verification" tab
                 tabs.set_value(tab_cam)
 
-# --- camGui.py: inside handle_child_action -> elif action_id == "pick_edges": ---
+            # --- camGui.py: inside handle_child_action -> elif action_id == "pick_edges": ---
 
             elif action_id == "pick_edges":
                 # Ensure fields exist on child
@@ -3054,56 +2774,6 @@ def main_page() -> None:
                             ui.button("Done", on_click=on_done).props("dense size=sm color=primary")
 
                 dialog.open()
-                
-            # elif action_id == "pick_edges":
-            #     if not hasattr(rChile, "selected_edges"):
-            #         setattr(rChile, "selected_edges", [])
-            #     if not hasattr(rChile, "selected_segments"):
-            #         setattr(rChile, "selected_segments", [])
-
-            #     # 1. Switch to CAD view
-            #     tabs.set_value(tab_cad)
-
-            #     # 2. Setup picking session in state
-            #     state.picking_child = rChile
-            #     state.picking_edges = list(getattr(rChile, "selected_edges", []))
-            #     state.picking_segments = list(getattr(rChile, "selected_segments", []))
-
-            #     # 3. Open seamless dialog on the left edge
-            #     with ui.dialog().props("seamless position=left") as dialog:
-            #         with ui.card().classes("w-72 bg-zinc-900 border-2 border-indigo-500 p-3 shadow-2xl ml-4"):
-            #             with ui.row().classes("w-full items-center justify-between"):
-            #                 ui.label(f"Edges: {rChile.op_name}").classes("text-xs font-bold text-zinc-100 truncate")
-            #                 ui.badge("Click CAD Edges", color="amber").props("text-color=black size=xs")
-
-            #             txt_edges = ui.textarea(
-            #                 label="Selected Edge Labels",
-            #                 value="\n".join(state.picking_edges)
-            #             ).classes("w-full font-mono text-xs bg-zinc-950").props("outlined dark rows=6 readonly")
-
-            #             state.picking_textarea = txt_edges
-
-            #             with ui.row().classes("w-full justify-between items-center q-mt-xs"):
-            #                 def on_clear() -> None:
-            #                     state.picking_edges.clear()
-            #                     state.picking_segments.clear()
-            #                     txt_edges.value = ""
-
-            #                 ui.button("Clear", on_click=on_clear).props("dense flat size=xs color=grey")
-
-            #                 def on_done() -> None:
-            #                     setattr(rChile, "selected_edges", list(state.picking_edges))
-            #                     setattr(rChile, "selected_segments", list(state.picking_segments))
-            #                     state.picking_child = None
-            #                     state.picking_textarea = None
-            #                     dialog.close()
-            #                     saved_edges = getattr(rChile, "selected_edges", [])
-            #                     ui.notify(f"Saved {len(saved_edges)} edge(s) to {child.op_name}.", color="info")
-            #                     refresh_ui()
-
-            #                 ui.button("Done", on_click=on_done).props("dense size=xs color=primary")
-
-            #     dialog.open()                                
 
     refresh_ui()
 
