@@ -186,13 +186,15 @@ class PocketChild:
     def summary_text(self) -> str:
         return f"Tool R={self.tool_radius:.1f}mm, Step={self.stepover:.1f}mm, {self.cut_mode}"
 
+# --- camGui.py: replace CornerPeelChild ---
+
 @dataclass
 class CornerPeelChild:
-    """Machining Child: Constant-engagement edge/corner peeling."""
+    """Machining Child: Constant-engagement edge/corner peeling across multiple chains."""
     op_name: str = ""
     target_edge_id: Optional[int] = None
-    selected_edges: List[str] = field(default_factory=list)
-    selected_segments: List[Dict[str, Any]] = field(default_factory=list)    
+    selected_chains: List[List[Dict[str, Any]]] = field(default_factory=list)
+    selected_chains_labels: List[List[str]] = field(default_factory=list)
     tool_radius: float = 3.0
     stock_allowance: float = 0.2
     stepover: float = 1.2
@@ -200,30 +202,56 @@ class CornerPeelChild:
     is_expanded: bool = True
     advanced: AdvancedMachiningParams = field(default_factory=AdvancedMachiningParams)
 
-    # def to_command_string(self) -> str:
-    #     edge_tag = f"E{self.target_edge_id}" if self.target_edge_id is not None else "NONE"
-    #     return (
-    #         f"  CORNER_PEEL edge={edge_tag} tool_r={self.tool_radius:.2f} "
-    #         f"stepover={self.stepover:.2f} mode={self.cut_mode} "
-    #         f"RPM={self.advanced.spindle_rpm} F_ROUGH={self.advanced.feed_rough:.0f}"
-    #     )
+    # Backward compatibility properties
+    @property
+    def selected_edges(self) -> List[str]:
+        return [lbl for chain in self.selected_chains_labels for lbl in chain]
 
-    # def summary_text(self) -> str:
-    #     edge_tag = f"Edge #{self.target_edge_id}" if self.target_edge_id is not None else "No Edge"
-    #     return f"{edge_tag}, R={self.tool_radius:.1f}mm, {self.cut_mode}"
+    @property
+    def selected_segments(self) -> List[Dict[str, Any]]:
+        return [seg for chain in self.selected_chains for seg in chain]
 
     def to_command_string(self) -> str:
-        edges_str = ",".join(self.selected_edges) if self.selected_edges else "NONE"
+        chains_summary = ";".join(
+            [",".join(ch) for ch in self.selected_chains_labels if ch]
+        ) or "NONE"
         return (
-            f"  CORNER_PEEL edges=[{edges_str}] tool_r={self.tool_radius:.2f} "
+            f"  CORNER_PEEL chains=[{chains_summary}] tool_r={self.tool_radius:.2f} "
             f"stepover={self.stepover:.2f} mode={self.cut_mode} "
             f"RPM={self.advanced.spindle_rpm} F_ROUGH={self.advanced.feed_rough:.0f}"
         )
 
     def summary_text(self) -> str:
-        cnt = len(self.selected_edges)
-        edge_summary = f"{cnt} Edge(s)" if cnt > 0 else "No Edges"
-        return f"{edge_summary}, R={self.tool_radius:.1f}mm, {self.cut_mode}"    
+        chain_count = len([c for c in self.selected_chains_labels if c])
+        edge_count = len(self.selected_edges)
+        return f"{chain_count} Corner(s) ({edge_count} Edges), R={self.tool_radius:.1f}mm, {self.cut_mode}"    
+
+# @dataclass
+# class CornerPeelChild:
+#     """Machining Child: Constant-engagement edge/corner peeling."""
+#     op_name: str = ""
+#     target_edge_id: Optional[int] = None
+#     selected_edges: List[str] = field(default_factory=list)
+#     selected_segments: List[Dict[str, Any]] = field(default_factory=list)    
+#     tool_radius: float = 3.0
+#     stock_allowance: float = 0.2
+#     stepover: float = 1.2
+#     cut_mode: str = "climb"
+#     is_expanded: bool = True
+#     advanced: AdvancedMachiningParams = field(default_factory=AdvancedMachiningParams)
+
+#     def to_command_string(self) -> str:
+#         edges_str = ",".join(self.selected_edges) if self.selected_edges else "NONE"
+#         return (
+#             f"  CORNER_PEEL edges=[{edges_str}] tool_r={self.tool_radius:.2f} "
+#             f"stepover={self.stepover:.2f} mode={self.cut_mode} "
+#             f"RPM={self.advanced.spindle_rpm} F_ROUGH={self.advanced.feed_rough:.0f}"
+#         )
+
+#     def summary_text(self) -> str:
+#         cnt = len(self.selected_edges)
+#         edge_summary = f"{cnt} Edge(s)" if cnt > 0 else "No Edges"
+#         return f"{edge_summary}, R={self.tool_radius:.1f}mm, {self.cut_mode}"    
 
 @dataclass
 class FinishWallChild:
@@ -452,84 +480,161 @@ def run_pocket_cam(parent: FaceSetupParent, child: PocketChild) -> None:
 from newCorner import plan_hsm_edge_peel
 from AlibreJson import arc_to_segments
 
+# --- camGui.py: inside run_corner_peel_cam ---
+
 def run_corner_peel_cam(parent: FaceSetupParent, child: CornerPeelChild) -> None:
-    """Stub callback to compute corner/edge peel toolpaths and generate G-code."""
-    if not child.selected_segments:
+    """Executes constant-engagement peeling across all selected corner chains."""
+    active_chains = [c for c in getattr(child, "selected_chains", []) if c]
+    if not active_chains:
         ui.notify(f"No edges selected for {child.op_name}! Click 'Edges' to pick them first.", color="warning")
         return
 
-    ui.notify(f"Calculating Corner Peel for {child.op_name}...", color="positive")
-    print(f"Executing Corner Peel CAM for {child.op_name} with {len(child.selected_segments)} segment(s)...")
+    ui.notify(f"Calculating {len(active_chains)} corner(s) for {child.op_name}...", color="positive")
 
-    # Access workpiece bounds in active machine coordinates
     stock_bounds = (parent.min_x, parent.min_y, parent.max_x, parent.max_y)
 
-    # Access fixtures and clamps as keepout polygons
-    keepout_polys = parent.fixture_child.polygons
-    keepout: list[list[Point]] = []
-    for polygon in keepout_polys:
-        p: list[Point] = []
-        for x, y in polygon:
-            p.append(Point(x, y))
-        keepout.append(p)
+    keepout: List[List[Point]] = []
+    for polygon in parent.fixture_child.polygons:
+        keepout.append([Point(x, y) for x, y in polygon])
 
     keepout_margin = parent.fixture_child.keepout_margin
-
-    # Access cutter parameters
     tool_radius = child.tool_radius
     stepover = child.stepover
     cut_mode = child.cut_mode
 
-    # --------------------------------------------------------------------------
-    # TODO: Connect your newCorner.py routines here:
-    # 1. Discretize child.selected_segments into List[Point] open_curve
-    # 2. Call plan_hsm_edge_peel(...)
-    # 3. Call plot_hsm_edge_peel(..., fig=state.cam_plot.figure)
-    # 4. Call generate_gcode(...)
-    # --------------------------------------------------------------------------
+    all_master_moves: List[PathSegment] = []
 
-    corner_points: list[Point] = []
-    for segment in child.selected_segments:
-        segType = segment["type"]
-        if segType  == "LINE":
-            p1: Point = segment["p1"]
-            corner_points.append(p1)
+    for c_idx, corner_segs in enumerate(active_chains):
+        corner_points: List[Point] = []
+        for segment in corner_segs:
+            segType = segment["type"]
+            if segType == "LINE":
+                p1 = segment["p1"]
+                corner_points.append(Point(p1[0], p1[1]))
+            elif segType == "ARC":
+                p0 = segment["p0"]
+                p1 = segment["p1"]
+                center = segment["center"]
+                radius = segment["radius"]
+                arcSeg = arc_to_segments(p0, p1, center, radius)
+                corner_points.extend(arcSeg)
 
-        elif segType == "ARC":
-            p0 = segment["p0"]
-            p1 = segment["p1"]
-            center = segment["center"]
-            radius = segment["radius"]
-            arcSeg = arc_to_segments(p0, p1, center, radius)
-            corner_points.extend(arcSeg)
+        if len(corner_points) < 2:
+            continue
 
-    stock_box, finish_line, peel_moves, total_swept, master_moves, keepouts = plan_hsm_edge_peel(
-        open_curve=corner_points,
-        stock_bounds=stock_bounds,
-        tool_radius=tool_radius,
-        stock_allowance=0.2,
-        stepover=stepover,
-        cut_mode=cut_mode,
-        use_micro_lift=True,
-        keepout_polygons=keepout,
-        keepout_margin=keepout_margin,
-    )
+        stock_box, finish_line, peel_moves, total_swept, master_moves, keepouts = plan_hsm_edge_peel(
+            open_curve=corner_points,
+            stock_bounds=stock_bounds,
+            tool_radius=tool_radius,
+            stock_allowance=child.stock_allowance,
+            stepover=stepover,
+            cut_mode=cut_mode,
+            use_micro_lift=True,
+            keepout_polygons=keepout,
+            keepout_margin=keepout_margin,
+        )
+        all_master_moves.extend(master_moves)
 
+    # Export unified G-code covering all corners
     gcode = generate_gcode(
-        master_moves=master_moves,
-        z_top=0.0,
-        z_bottom=-6.0,
-        z_stepdown=3.0,
+        master_moves=all_master_moves,
+        z_top=parent.z_top,
+        z_bottom=parent.z_bottom,
+        z_stepdown=child.advanced.z_stepdown,
+        feed_rough=child.advanced.feed_rough,
+        feed_finish=child.advanced.feed_finish,
+        feed_plunge=child.advanced.feed_plunge,
+        spindle_rpm=child.advanced.spindle_rpm,
         enable_arc_fitting=True,
         output_file="corner_round.nc",
     )
 
-    # Automatically switch to the "CAM Verification" tab
+    print(f"Generated {len(gcode.splitlines())} lines of G-code across {len(active_chains)} corner(s).")
+
     if state.tabs and state.tab_cam:
         state.tabs.set_value(state.tab_cam)
 
     if state.cam_plot:
         state.cam_plot.update()
+        
+# def run_corner_peel_cam(parent: FaceSetupParent, child: CornerPeelChild) -> None:
+#     """Stub callback to compute corner/edge peel toolpaths and generate G-code."""
+#     if not child.selected_segments:
+#         ui.notify(f"No edges selected for {child.op_name}! Click 'Edges' to pick them first.", color="warning")
+#         return
+
+#     ui.notify(f"Calculating Corner Peel for {child.op_name}...", color="positive")
+#     print(f"Executing Corner Peel CAM for {child.op_name} with {len(child.selected_segments)} segment(s)...")
+
+#     # Access workpiece bounds in active machine coordinates
+#     stock_bounds = (parent.min_x, parent.min_y, parent.max_x, parent.max_y)
+
+#     # Access fixtures and clamps as keepout polygons
+#     keepout_polys = parent.fixture_child.polygons
+#     keepout: list[list[Point]] = []
+#     for polygon in keepout_polys:
+#         p: list[Point] = []
+#         for x, y in polygon:
+#             p.append(Point(x, y))
+#         keepout.append(p)
+
+#     keepout_margin = parent.fixture_child.keepout_margin
+
+#     # Access cutter parameters
+#     tool_radius = child.tool_radius
+#     stepover = child.stepover
+#     cut_mode = child.cut_mode
+
+#     # --------------------------------------------------------------------------
+#     # TODO: Connect your newCorner.py routines here:
+#     # 1. Discretize child.selected_segments into List[Point] open_curve
+#     # 2. Call plan_hsm_edge_peel(...)
+#     # 3. Call plot_hsm_edge_peel(..., fig=state.cam_plot.figure)
+#     # 4. Call generate_gcode(...)
+#     # --------------------------------------------------------------------------
+
+#     corner_points: list[Point] = []
+#     for segment in child.selected_segments:
+#         segType = segment["type"]
+#         if segType  == "LINE":
+#             p1: Point = segment["p1"]
+#             corner_points.append(p1)
+
+#         elif segType == "ARC":
+#             p0 = segment["p0"]
+#             p1 = segment["p1"]
+#             center = segment["center"]
+#             radius = segment["radius"]
+#             arcSeg = arc_to_segments(p0, p1, center, radius)
+#             corner_points.extend(arcSeg)
+
+#     stock_box, finish_line, peel_moves, total_swept, master_moves, keepouts = plan_hsm_edge_peel(
+#         open_curve=corner_points,
+#         stock_bounds=stock_bounds,
+#         tool_radius=tool_radius,
+#         stock_allowance=0.2,
+#         stepover=stepover,
+#         cut_mode=cut_mode,
+#         use_micro_lift=True,
+#         keepout_polygons=keepout,
+#         keepout_margin=keepout_margin,
+#     )
+
+#     gcode = generate_gcode(
+#         master_moves=master_moves,
+#         z_top=0.0,
+#         z_bottom=-6.0,
+#         z_stepdown=3.0,
+#         enable_arc_fitting=True,
+#         output_file="corner_round.nc",
+#     )
+
+#     # Automatically switch to the "CAM Verification" tab
+#     if state.tabs and state.tab_cam:
+#         state.tabs.set_value(state.tab_cam)
+
+#     if state.cam_plot:
+#         state.cam_plot.update()
 
 POCKET_TEMPLATE = OpTemplate(
     op_type=OpType.POCKET,
@@ -666,9 +771,13 @@ class AppState:
 
         # Active edge-picking dialog session
         self.picking_child: Optional[MachiningChild] = None
+        self.picking_chains: List[List[Dict[str, Any]]] = []
+        self.picking_chains_labels: List[List[str]] = []
+        self.picking_textarea: Any = None
+        # self.picking_child: Optional[MachiningChild] = None
         self.picking_edges: List[str] = []
-        self.picking_segments: List[Dict[str, Any]] = []        
-        self.picking_textarea: Any = None        
+        self.picking_segments: List[Dict[str, Any]] = []
+        # self.picking_textarea: Any = None
 
         # UI Element handles for action callbacks
         self.cam_plot: Any = None
@@ -2064,70 +2173,21 @@ def main_page() -> None:
                 for p_idx, p in enumerate(state.parents):
                     render_parent_face_card(p_idx, p)
 
-        # def on_edge_clicked(e: events.GenericEventArguments) -> None:
-        #     if not e.args or "points" not in e.args or not e.args["points"]:
-        #         return
 
-        #     pt_data = e.args["points"][0]
-        #     if "customdata" in pt_data:
-        #         picked_ref = str(pt_data["customdata"])
-        #         state.active_parent.selected_edge_ref = picked_ref
-        #         selection_info.text = f"Selected: Alibre Edge [{picked_ref}]"
+# --- camGui.py: inside main_page() -> 7. CONTROLLER HELPERS ---
 
-        #         # Re-render with active edge highlighted while keeping zoom & config intact
-        #         update_cad_plot()
-
-        # def on_edge_clicked(e: events.GenericEventArguments) -> None:
-        #     if not e.args or "points" not in e.args or not e.args["points"]:
-        #         return
-
-        #     pt_data = e.args["points"][0]
-        #     if "customdata" in pt_data:
-        #         picked_ref = str(pt_data["customdata"])
-        #         state.active_parent.selected_edge_ref = picked_ref
-        #         selection_info.text = f"Selected: Alibre Edge [{picked_ref}]"
-
-        #         # If the Edges picker dialog is open, record the edge's ui_label
-        #         if state.picking_child is not None and state.picking_textarea is not None:
-        #             if picked_ref not in state.picking_edges:
-        #                 state.picking_edges.append(picked_ref)
-        #                 state.picking_textarea.value = "\n".join(state.picking_edges)
-        #                 ui.notify(f"Added edge: {picked_ref}", color="positive", position="top")
-        #             else:
-        #                 ui.notify(f"Edge [{picked_ref}] already selected", color="warning", position="top")
-
-        #         update_cad_plot()
-
-        # def on_edge_clicked(e: events.GenericEventArguments) -> None:
-        #     if not e.args or "points" not in e.args or not e.args["points"]:
-        #         return
-
-        #     pt_data = e.args["points"][0]
-        #     if "customdata" in pt_data:
-        #         picked_ref = str(pt_data["customdata"])
-        #         state.active_parent.selected_edge_ref = picked_ref
-        #         selection_info.text = f"Selected: Alibre Edge [{picked_ref}]"
-
-        #         # If the Edges picker dialog is open, record the edge label & segment data
-        #         if state.picking_child is not None and state.picking_textarea is not None:
-        #             if picked_ref not in state.picking_edges:
-        #                 # 1. Look up the matching segment in active parent geometry
-        #                 matching_segs = [
-        #                     s for s in state.active_parent.segments
-        #                     if str(getattr(s, "e", None) or getattr(s, "i", "")) == picked_ref
-        #                 ]
-
-        #                 # 2. Serialize and store each matching segment (in case an edge was quadrant-split)
-        #                 for seg in matching_segs:
-        #                     state.picking_segments.append(serialize_segment(seg))
-
-        #                 state.picking_edges.append(picked_ref)
-        #                 state.picking_textarea.value = "\n".join(state.picking_edges)
-        #                 ui.notify(f"Added: {picked_ref} ({len(matching_segs)} segment(s))", color="positive", position="top")
-        #             else:
-        #                 ui.notify(f"Edge [{picked_ref}] is already selected", color="warning", position="top")
-
-        #         update_cad_plot()        
+        def format_chains_display(chains_labels: List[List[str]]) -> str:
+            """Formats multiple chains with corner headers for the dialog text area."""
+            lines: List[str] = []
+            for idx, chain in enumerate(chains_labels):
+                header = f"--- Corner #{idx + 1} ---"
+                lines.append(header)
+                if chain:
+                    for e in chain:
+                        lines.append(f"  {e}")
+                else:
+                    lines.append("  (click CAD edge to start)")
+            return "\n".join(lines)
 
         def on_edge_clicked(e: events.GenericEventArguments) -> None:
             if not e.args or "points" not in e.args or not e.args["points"]:
@@ -2143,16 +2203,17 @@ def main_page() -> None:
 
             # Check if an edge-picking session is currently active
             if state.picking_child is not None and state.picking_textarea is not None:
-                # 1. Prevent duplicate selection
-                if picked_ref in state.picking_edges:
-                    ui.notify(f"Edge [{picked_ref}] is already in the chain.", color="warning", position="top")
-                    update_cad_plot()
-                    return
+                # 1. Prevent duplicate selection across ANY corner chain
+                for c_labels in state.picking_chains_labels:
+                    if picked_ref in c_labels:
+                        ui.notify(f"Edge [{picked_ref}] is already used.", color="warning", position="top")
+                        update_cad_plot()
+                        return
 
-                # 2. Enforce Outer Loop check (Corner Peel / Open Paths)
+                # 2. Enforce Outer Loop check for Corner Peel
                 if isinstance(state.picking_child, CornerPeelChild):
                     if not is_edge_on_outer_loop(state.active_parent, picked_ref):
-                        ui.notify(f"Rejected: Edge [{picked_ref}] is not on the outer boundary!", color="negative", position="top")
+                        ui.notify(f"Rejected: [{picked_ref}] is not on the outer boundary!", color="negative", position="top")
                         update_cad_plot()
                         return
 
@@ -2169,61 +2230,166 @@ def main_page() -> None:
                 new_segs = [serialize_segment(s) for s in matching_segs]
                 tol = 0.05  # 50 micron connection tolerance
 
-                # 4. First edge: enters without a connectivity check
-                if not state.picking_segments:
-                    state.picking_segments.extend(new_segs)
-                    state.picking_edges.append(picked_ref)
-                    state.picking_textarea.value = "\n".join(state.picking_edges)
-                    ui.notify(f"Started chain with [{picked_ref}]", color="positive", position="top")
+                # Ensure at least one active chain list exists
+                if not state.picking_chains:
+                    state.picking_chains.append([])
+                    state.picking_chains_labels.append([])
+
+                curr_segs = state.picking_chains[-1]
+                curr_labels = state.picking_chains_labels[-1]
+                corner_num = len(state.picking_chains)
+
+                # 4. First edge in this corner: enters without connectivity check
+                if not curr_segs:
+                    curr_segs.extend(new_segs)
+                    curr_labels.append(picked_ref)
+                    state.picking_textarea.value = format_chains_display(state.picking_chains_labels)
+                    ui.notify(f"Corner #{corner_num}: Started with [{picked_ref}]", color="positive", position="top")
 
                 else:
-                    # Current chain endpoints
-                    chain_start = state.picking_segments[0]["p0"]
-                    chain_end = state.picking_segments[-1]["p1"]
+                    # Current corner endpoints
+                    chain_start = curr_segs[0]["p0"]
+                    chain_end = curr_segs[-1]["p1"]
 
                     # New edge endpoints
                     new_start = new_segs[0]["p0"]
                     new_end = new_segs[-1]["p1"]
 
-                    # A. Connects forward to the END of the chain
+                    # A. Connects forward to the END
                     if math.hypot(chain_end[0] - new_start[0], chain_end[1] - new_start[1]) <= tol:
-                        state.picking_segments.extend(new_segs)
-                        state.picking_edges.append(picked_ref)
-                        state.picking_textarea.value = "\n".join(state.picking_edges)
-                        ui.notify(f"Appended [{picked_ref}] to end", color="positive", position="top")
+                        curr_segs.extend(new_segs)
+                        curr_labels.append(picked_ref)
+                        state.picking_textarea.value = format_chains_display(state.picking_chains_labels)
+                        ui.notify(f"Corner #{corner_num}: Appended [{picked_ref}] to end", color="positive", position="top")
 
-                    # B. Connects reversed to the END of the chain
+                    # B. Connects reversed to the END
                     elif math.hypot(chain_end[0] - new_end[0], chain_end[1] - new_end[1]) <= tol:
                         rev_segs = [reverse_segment_dict(s) for s in reversed(new_segs)]
-                        state.picking_segments.extend(rev_segs)
-                        state.picking_edges.append(picked_ref)
-                        state.picking_textarea.value = "\n".join(state.picking_edges)
-                        ui.notify(f"Appended [{picked_ref}] (reversed) to end", color="positive", position="top")
+                        curr_segs.extend(rev_segs)
+                        curr_labels.append(picked_ref)
+                        state.picking_textarea.value = format_chains_display(state.picking_chains_labels)
+                        ui.notify(f"Corner #{corner_num}: Appended [{picked_ref}] (reversed)", color="positive", position="top")
 
-                    # C. Connects forward to the START of the chain
+                    # C. Connects forward to the START
                     elif math.hypot(chain_start[0] - new_end[0], chain_start[1] - new_end[1]) <= tol:
-                        state.picking_segments = new_segs + state.picking_segments
-                        state.picking_edges.insert(0, picked_ref)
-                        state.picking_textarea.value = "\n".join(state.picking_edges)
-                        ui.notify(f"Prepended [{picked_ref}] to start", color="positive", position="top")
+                        state.picking_chains[-1] = new_segs + curr_segs
+                        curr_labels.insert(0, picked_ref)
+                        state.picking_textarea.value = format_chains_display(state.picking_chains_labels)
+                        ui.notify(f"Corner #{corner_num}: Prepended [{picked_ref}] to start", color="positive", position="top")
 
-                    # D. Connects reversed to the START of the chain
+                    # D. Connects reversed to the START
                     elif math.hypot(chain_start[0] - new_start[0], chain_start[1] - new_start[1]) <= tol:
                         rev_segs = [reverse_segment_dict(s) for s in reversed(new_segs)]
-                        state.picking_segments = rev_segs + state.picking_segments
-                        state.picking_edges.insert(0, picked_ref)
-                        state.picking_textarea.value = "\n".join(state.picking_edges)
-                        ui.notify(f"Prepended [{picked_ref}] (reversed) to start", color="positive", position="top")
+                        state.picking_chains[-1] = rev_segs + curr_segs
+                        curr_labels.insert(0, picked_ref)
+                        state.picking_textarea.value = format_chains_display(state.picking_chains_labels)
+                        ui.notify(f"Corner #{corner_num}: Prepended [{picked_ref}] (reversed)", color="positive", position="top")
 
-                    # E. Not connected
+                    # E. Not connected to current corner
                     else:
                         ui.notify(
-                            f"Rejected: [{picked_ref}] does not connect to the start or end of the current chain!",
+                            f"Rejected: [{picked_ref}] does not connect to Corner #{corner_num}! Click '+ Next Corner' to start a new corner.",
                             color="warning",
                             position="top"
                         )
 
             update_cad_plot()
+
+        # def on_edge_clicked(e: events.GenericEventArguments) -> None:
+        #     if not e.args or "points" not in e.args or not e.args["points"]:
+        #         return
+        #
+        #     pt_data = e.args["points"][0]
+        #     if "customdata" not in pt_data:
+        #         return
+        #
+        #     picked_ref = str(pt_data["customdata"])
+        #     state.active_parent.selected_edge_ref = picked_ref
+        #     selection_info.text = f"Selected: Alibre Edge [{picked_ref}]"
+        #
+        #     # Check if an edge-picking session is currently active
+        #     if state.picking_child is not None and state.picking_textarea is not None:
+        #         # 1. Prevent duplicate selection
+        #         if picked_ref in state.picking_edges:
+        #             ui.notify(f"Edge [{picked_ref}] is already in the chain.", color="warning", position="top")
+        #             update_cad_plot()
+        #             return
+        #
+        #         # 2. Enforce Outer Loop check (Corner Peel / Open Paths)
+        #         if isinstance(state.picking_child, CornerPeelChild):
+        #             if not is_edge_on_outer_loop(state.active_parent, picked_ref):
+        #                 ui.notify(f"Rejected: Edge [{picked_ref}] is not on the outer boundary!", color="negative", position="top")
+        #                 update_cad_plot()
+        #                 return
+        #
+        #         # 3. Find matching segments in active parent geometry
+        #         matching_segs = [
+        #             s for s in state.active_parent.segments
+        #             if str(getattr(s, "e", None) or getattr(s, "i", "")) == picked_ref
+        #         ]
+        #         if not matching_segs:
+        #             ui.notify(f"No geometric data found for edge [{picked_ref}].", color="warning", position="top")
+        #             update_cad_plot()
+        #             return
+        #
+        #         new_segs = [serialize_segment(s) for s in matching_segs]
+        #         tol = 0.05  # 50 micron connection tolerance
+        #
+        #         # 4. First edge: enters without a connectivity check
+        #         if not state.picking_segments:
+        #             state.picking_segments.extend(new_segs)
+        #             state.picking_edges.append(picked_ref)
+        #             state.picking_textarea.value = "\n".join(state.picking_edges)
+        #             ui.notify(f"Started chain with [{picked_ref}]", color="positive", position="top")
+        #
+        #         else:
+        #             # Current chain endpoints
+        #             chain_start = state.picking_segments[0]["p0"]
+        #             chain_end = state.picking_segments[-1]["p1"]
+        #
+        #             # New edge endpoints
+        #             new_start = new_segs[0]["p0"]
+        #             new_end = new_segs[-1]["p1"]
+        #
+        #             # A. Connects forward to the END of the chain
+        #             if math.hypot(chain_end[0] - new_start[0], chain_end[1] - new_start[1]) <= tol:
+        #                 state.picking_segments.extend(new_segs)
+        #                 state.picking_edges.append(picked_ref)
+        #                 state.picking_textarea.value = "\n".join(state.picking_edges)
+        #                 ui.notify(f"Appended [{picked_ref}] to end", color="positive", position="top")
+        #
+        #             # B. Connects reversed to the END of the chain
+        #             elif math.hypot(chain_end[0] - new_end[0], chain_end[1] - new_end[1]) <= tol:
+        #                 rev_segs = [reverse_segment_dict(s) for s in reversed(new_segs)]
+        #                 state.picking_segments.extend(rev_segs)
+        #                 state.picking_edges.append(picked_ref)
+        #                 state.picking_textarea.value = "\n".join(state.picking_edges)
+        #                 ui.notify(f"Appended [{picked_ref}] (reversed) to end", color="positive", position="top")
+        #
+        #             # C. Connects forward to the START of the chain
+        #             elif math.hypot(chain_start[0] - new_end[0], chain_start[1] - new_end[1]) <= tol:
+        #                 state.picking_segments = new_segs + state.picking_segments
+        #                 state.picking_edges.insert(0, picked_ref)
+        #                 state.picking_textarea.value = "\n".join(state.picking_edges)
+        #                 ui.notify(f"Prepended [{picked_ref}] to start", color="positive", position="top")
+        #
+        #             # D. Connects reversed to the START of the chain
+        #             elif math.hypot(chain_start[0] - new_start[0], chain_start[1] - new_start[1]) <= tol:
+        #                 rev_segs = [reverse_segment_dict(s) for s in reversed(new_segs)]
+        #                 state.picking_segments = rev_segs + state.picking_segments
+        #                 state.picking_edges.insert(0, picked_ref)
+        #                 state.picking_textarea.value = "\n".join(state.picking_edges)
+        #                 ui.notify(f"Prepended [{picked_ref}] (reversed) to start", color="positive", position="top")
+        #
+        #             # E. Not connected
+        #             else:
+        #                 ui.notify(
+        #                     f"Rejected: [{picked_ref}] does not connect to the start or end of the current chain!",
+        #                     color="warning",
+        #                     position="top"
+        #                 )
+        #
+        #     update_cad_plot()
             
         def clear_selection() -> None:
             state.active_parent.selected_edge_ref = None
@@ -2787,72 +2953,157 @@ def main_page() -> None:
                 # 3. Automatically switch to the "CAM Verification" tab
                 tabs.set_value(tab_cam)
 
-            # elif action_id == "use_picked_edge":
-            #     if state.active_parent.selected_edge_ref is None:
-            #         ui.notify(
-            #             "Please click an edge in the CAD view first!",
-            #             color="warning"
-            #         )
-            #         return
-            #     if hasattr(rChile, "target_edge_id"):
-            #         rChile.target_edge_id = int(state.active_parent.selected_edge_ref)
-            #         ui.notify(
-            #             f"Assigned edge [{state.active_parent.selected_edge_ref}] to operation.",
-            #             color="info"
-            #         )
-            #         refresh_ui()
-
-            # --- camGui.py: inside handle_child_action -> elif action_id == "pick_edges": ---
+# --- camGui.py: inside handle_child_action -> elif action_id == "pick_edges": ---
 
             elif action_id == "pick_edges":
-                if not hasattr(rChile, "selected_edges"):
-                    setattr(rChile, "selected_edges", [])
-                if not hasattr(rChile, "selected_segments"):
-                    setattr(rChile, "selected_segments", [])
+                # Ensure fields exist on child
+                if not hasattr(rChile, "selected_chains"):
+                    setattr(rChile, "selected_chains", [])
+                if not hasattr(rChile, "selected_chains_labels"):
+                    setattr(rChile, "selected_chains_labels", [])
 
                 # 1. Switch to CAD view
                 tabs.set_value(tab_cad)
 
-                # 2. Setup picking session in state
-                state.picking_child = rChile
-                state.picking_edges = list(getattr(rChile, "selected_edges", []))
-                state.picking_segments = list(getattr(rChile, "selected_segments", []))
+                # 2. Initialize picking state from child (or start with 1 empty chain)
+                existing_chains = copy.deepcopy(getattr(rChile, "selected_chains", []))
+                existing_labels = copy.deepcopy(getattr(rChile, "selected_chains_labels", []))
+                if not existing_chains:
+                    existing_chains = [[]]
+                    existing_labels = [[]]
 
-                # 3. Open seamless dialog on the left edge
+                state.picking_child = rChile
+                state.picking_chains = existing_chains
+                state.picking_chains_labels = existing_labels
+
+                # 3. Open floating dialog
                 with ui.dialog().props("seamless position=left") as dialog:
-                    with ui.card().classes("w-72 bg-zinc-900 border-2 border-indigo-500 p-3 shadow-2xl ml-4"):
+                    with ui.card().classes("w-80 bg-zinc-900 border-2 border-amber-500 p-3 shadow-2xl ml-4"):
                         with ui.row().classes("w-full items-center justify-between"):
                             ui.label(f"Edges: {rChile.op_name}").classes("text-xs font-bold text-zinc-100 truncate")
-                            ui.badge("Click CAD Edges", color="amber").props("text-color=black size=xs")
+                            ui.badge("Multi-Corner", color="amber").props("text-color=black size=xs")
 
                         txt_edges = ui.textarea(
-                            label="Selected Edge Labels",
-                            value="\n".join(state.picking_edges)
-                        ).classes("w-full font-mono text-xs bg-zinc-950").props("outlined dark rows=6 readonly")
+                            label="Corners & Chains",
+                            value=format_chains_display(state.picking_chains_labels)
+                        ).classes("w-full font-mono text-xs bg-zinc-950").props("outlined dark rows=7 readonly")
 
                         state.picking_textarea = txt_edges
 
-                        with ui.row().classes("w-full justify-between items-center q-mt-xs"):
+                        # Action buttons row
+                        with ui.row().classes("w-full justify-between items-center q-mt-xs gap-1"):
+                            # + Next Corner Button
+                            def on_next_corner() -> None:
+                                if state.picking_chains and not state.picking_chains[-1]:
+                                    ui.notify("Current corner is empty. Pick edges first.", color="warning")
+                                    return
+                                state.picking_chains.append([])
+                                state.picking_chains_labels.append([])
+                                txt_edges.value = format_chains_display(state.picking_chains_labels)
+                                ui.notify(f"Started Corner #{len(state.picking_chains)}", color="info")
+
+                            ui.button("+ Next Corner", on_click=on_next_corner).props("dense outline size=xs color=amber icon=add")
+
+                            # Undo Button
+                            def on_undo() -> None:
+                                if not state.picking_chains:
+                                    return
+                                # If current chain has edges, pop the last edge
+                                if state.picking_chains[-1]:
+                                    state.picking_chains[-1].pop()
+                                    state.picking_chains_labels[-1].pop()
+                                    ui.notify("Undid last edge", color="info")
+                                # If current chain is empty and there is a previous chain, remove empty chain
+                                elif len(state.picking_chains) > 1:
+                                    state.picking_chains.pop()
+                                    state.picking_chains_labels.pop()
+                                    ui.notify("Removed empty corner", color="info")
+
+                                txt_edges.value = format_chains_display(state.picking_chains_labels)
+
+                            ui.button("Undo", on_click=on_undo).props("dense flat size=xs color=grey icon=undo")
+
+                            # Clear All Button
                             def on_clear() -> None:
-                                state.picking_edges.clear()
-                                state.picking_segments.clear()
-                                txt_edges.value = ""
+                                state.picking_chains = [[]]
+                                state.picking_chains_labels = [[]]
+                                txt_edges.value = format_chains_display(state.picking_chains_labels)
+                                ui.notify("Cleared all corners", color="warning")
 
-                            ui.button("Clear", on_click=on_clear).props("dense flat size=xs color=grey")
+                            ui.button("Clear All", on_click=on_clear).props("dense flat size=xs color=red")
 
+                        # Done Row
+                        with ui.row().classes("w-full justify-end items-center q-mt-sm border-t border-zinc-800 q-pt-xs"):
                             def on_done() -> None:
-                                setattr(rChile, "selected_edges", list(state.picking_edges))
-                                setattr(rChile, "selected_segments", list(state.picking_segments))
+                                # Filter out any trailing empty chains
+                                final_chains = [c for c in state.picking_chains if c]
+                                final_labels = [l for l in state.picking_chains_labels if l]
+
+                                setattr(rChile, "selected_chains", final_chains)
+                                setattr(rChile, "selected_chains_labels", final_labels)
+
                                 state.picking_child = None
                                 state.picking_textarea = None
                                 dialog.close()
-                                saved_edges = getattr(rChile, "selected_edges", [])
-                                ui.notify(f"Saved {len(saved_edges)} edge(s) to {child.op_name}.", color="info")
+
+                                corner_count = len(final_chains)
+                                total_edges = sum(len(c) for c in final_labels)
+                                ui.notify(f"Saved {corner_count} corner(s) ({total_edges} edges) to {rChile.op_name}.", color="info")
                                 refresh_ui()
 
-                            ui.button("Done", on_click=on_done).props("dense size=xs color=primary")
+                            ui.button("Done", on_click=on_done).props("dense size=sm color=primary")
 
-                dialog.open()                                
+                dialog.open()
+                
+            # elif action_id == "pick_edges":
+            #     if not hasattr(rChile, "selected_edges"):
+            #         setattr(rChile, "selected_edges", [])
+            #     if not hasattr(rChile, "selected_segments"):
+            #         setattr(rChile, "selected_segments", [])
+
+            #     # 1. Switch to CAD view
+            #     tabs.set_value(tab_cad)
+
+            #     # 2. Setup picking session in state
+            #     state.picking_child = rChile
+            #     state.picking_edges = list(getattr(rChile, "selected_edges", []))
+            #     state.picking_segments = list(getattr(rChile, "selected_segments", []))
+
+            #     # 3. Open seamless dialog on the left edge
+            #     with ui.dialog().props("seamless position=left") as dialog:
+            #         with ui.card().classes("w-72 bg-zinc-900 border-2 border-indigo-500 p-3 shadow-2xl ml-4"):
+            #             with ui.row().classes("w-full items-center justify-between"):
+            #                 ui.label(f"Edges: {rChile.op_name}").classes("text-xs font-bold text-zinc-100 truncate")
+            #                 ui.badge("Click CAD Edges", color="amber").props("text-color=black size=xs")
+
+            #             txt_edges = ui.textarea(
+            #                 label="Selected Edge Labels",
+            #                 value="\n".join(state.picking_edges)
+            #             ).classes("w-full font-mono text-xs bg-zinc-950").props("outlined dark rows=6 readonly")
+
+            #             state.picking_textarea = txt_edges
+
+            #             with ui.row().classes("w-full justify-between items-center q-mt-xs"):
+            #                 def on_clear() -> None:
+            #                     state.picking_edges.clear()
+            #                     state.picking_segments.clear()
+            #                     txt_edges.value = ""
+
+            #                 ui.button("Clear", on_click=on_clear).props("dense flat size=xs color=grey")
+
+            #                 def on_done() -> None:
+            #                     setattr(rChile, "selected_edges", list(state.picking_edges))
+            #                     setattr(rChile, "selected_segments", list(state.picking_segments))
+            #                     state.picking_child = None
+            #                     state.picking_textarea = None
+            #                     dialog.close()
+            #                     saved_edges = getattr(rChile, "selected_edges", [])
+            #                     ui.notify(f"Saved {len(saved_edges)} edge(s) to {child.op_name}.", color="info")
+            #                     refresh_ui()
+
+            #                 ui.button("Done", on_click=on_done).props("dense size=xs color=primary")
+
+            #     dialog.open()                                
 
     refresh_ui()
 
