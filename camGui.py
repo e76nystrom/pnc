@@ -18,7 +18,7 @@ from geometry    import Arc, Line, MIN_DIST, Point
 from hsmClearing import plan_hsm_pocket, plot_hsm_pocket, generate_gcode, PathSegment, SegmentType
 from json        import JSONDecodeError
 from math        import hypot
-from newCorner   import extend_open_line
+from newCorner   import extend_open_line, add_arc_lead_in_out
 from nicegui     import events, run, ui
 from pathlib     import Path
 from points      import addPoints
@@ -524,6 +524,7 @@ def run_corner_peel_cam(parent: FaceSetupParent, child: CornerPeelChild) -> None
         for segment in corner_segs:
             segType = segment["type"]
             if segType == "LINE":
+                p0 = segment["p0"]
                 p1 = segment["p1"]
                 corner_points.append(Point(p1[0], p1[1]))
             elif segType == "ARC":
@@ -550,6 +551,25 @@ def run_corner_peel_cam(parent: FaceSetupParent, child: CornerPeelChild) -> None
         )
         all_master_moves.extend(master_moves)
 
+        if state.cam_plot and state.cam_plot.figure:
+            plot_hsm_pocket(
+                raw_outer=corner_points,
+                poly_finish=finish_line,
+                center_spirals=[],
+                peel_moves=peel_moves,
+                total_swept=total_swept,
+                stock_bounds=stock_bounds,
+                keepout_polys=parent.fixture_child.polygons,
+                cut_mode=cut_mode,
+                title=f"Corner Peel Verification — {child.op_name}",
+                show_legend=True,
+                fig=state.cam_plot.figure,
+                clear_fig=(c_idx == 0),
+            )
+
+    if state.cam_plot:
+        state.cam_plot.update()
+
     # Export unified G-code covering all corners
     gcode = generate_gcode(
         master_moves=all_master_moves,
@@ -568,9 +588,7 @@ def run_corner_peel_cam(parent: FaceSetupParent, child: CornerPeelChild) -> None
 
     if state.tabs and state.tab_cam:
         state.tabs.set_value(state.tab_cam)
-
-    if state.cam_plot:
-        state.cam_plot.update()
+        ui.timer(0.05, lambda: ui.run_javascript("window.initCamPanZoom && window.initCamPanZoom()"), once=True)
 
 POCKET_TEMPLATE = OpTemplate(
     op_type=OpType.POCKET,
@@ -659,8 +677,10 @@ CORNER_PEEL_TEMPLATE = OpTemplate(
     ],
 )
 
+# --- camGui.py: update run_open_path_cam ---
+
 def run_open_path_cam(parent: FaceSetupParent, child: OpenPathChild) -> None:
-    """Computes single-width slot/profile toolpaths with tangential air lead-in/out."""
+    """Computes single-width slot/profile toolpaths and verifies with plot_hsm_pocket."""
     active_chains = [c for c in getattr(child, "selected_chains", []) if c]
     if not active_chains:
         ui.notify(f"No edges selected for {child.op_name}! Click 'Edges' to pick them first.", color="warning")
@@ -668,48 +688,48 @@ def run_open_path_cam(parent: FaceSetupParent, child: OpenPathChild) -> None:
 
     ui.notify(f"Calculating {len(active_chains)} open path(s) for {child.op_name}...", color="positive")
 
+    stock_bounds = (parent.min_x, parent.min_y, parent.max_x, parent.max_y)
     all_master_moves: List[PathSegment] = []
+
+    # --- camGui.py: inside run_open_path_cam ---
 
     for c_idx, corner_segs in enumerate(active_chains):
         pts: List[Point] = []
-        for segment in corner_segs:
+        for s_idx, segment in enumerate(corner_segs):
             segType = segment["type"]
+            p0 = segment["p0"]
+            p1 = segment["p1"]
+
+            # Capture start point of the first segment
+            if s_idx == 0:
+                pts.append(Point(p0[0], p0[1]))
+
             if segType == "LINE":
-                p1 = segment["p1"]
                 pts.append(Point(p1[0], p1[1]))
             elif segType == "ARC":
-                p0 = segment["p0"]
-                p1 = segment["p1"]
                 center = segment["center"]
                 radius = segment["radius"]
                 arcSeg = arc_to_segments(p0, p1, center, radius)
-                pts.extend(arcSeg)
+                # Avoid duplicate start point
+                pts.extend(arcSeg[1:] if len(arcSeg) > 1 else arcSeg)
 
         if len(pts) < 2:
             continue
 
         raw_line = LineString([(p.x, p.y) for p in pts])
 
-        # 1. Apply side offset if not on-line
+        # 1. Side offset
         offset_line: LineString
         if child.cut_side in ("left", "right"):
-            offset = raw_line.parallel_offset(
-                child.tool_radius, side=child.cut_side, join_style="round"
-            )
-            # Resolve MultiLineString if curvature split the offset
+            offset = raw_line.parallel_offset(child.tool_radius, side=child.cut_side, join_style="round")
             if isinstance(offset, MultiLineString):
                 merged = linemerge(offset)
-                if isinstance(merged, LineString):
-                    offset_line = merged
-                else:
-                    # Pick the longest contiguous segment
-                    offset_line = max(offset.geoms, key=lambda g: g.length)
+                offset_line = merged if isinstance(merged, LineString) else max(offset.geoms, key=lambda g: g.length)
             elif isinstance(offset, LineString):
                 offset_line = offset
             else:
                 offset_line = raw_line
 
-            # Preserve start -> end traversal direction
             d_same = math.hypot(offset_line.coords[0][0] - pts[0].x, offset_line.coords[0][1] - pts[0].y)
             d_flip = math.hypot(offset_line.coords[-1][0] - pts[0].x, offset_line.coords[-1][1] - pts[0].y)
             if d_flip < d_same:
@@ -717,12 +737,10 @@ def run_open_path_cam(parent: FaceSetupParent, child: OpenPathChild) -> None:
         else:
             offset_line = raw_line
 
-        # 2. Tangentially extend both ends into open air so cutter plunges outside stock
+        # 2. Tangential air extension
         ext_line = extend_open_line(offset_line, child.lead_extension + child.tool_radius)
-
         toolpath_pts = [Point(x, y) for x, y in ext_line.coords]
 
-        # Reverse if conventional milling is requested
         if child.cut_mode == "conventional":
             toolpath_pts.reverse()
 
@@ -734,7 +752,104 @@ def run_open_path_cam(parent: FaceSetupParent, child: OpenPathChild) -> None:
             )
         )
 
-    # 3. Export unified G-code
+        # 3. Swept tool buffer
+        swept_tool = ext_line.buffer(child.tool_radius)
+
+        # Draw directly using the unified plot_hsm_pocket function
+        if state.cam_plot and state.cam_plot.figure:
+            plot_hsm_pocket(
+                raw_outer=pts,
+                poly_finish=ext_line,
+                center_spirals=[],
+                peel_moves=[],
+                total_swept=swept_tool,
+                stock_bounds=stock_bounds,
+                keepout_polys=parent.fixture_child.polygons,
+                cut_mode=child.cut_mode,
+                title=f"Open Path Verification — {child.op_name}",
+                show_legend=True,
+                fig=state.cam_plot.figure,
+                clear_fig=(c_idx == 0),
+            )
+
+    # for c_idx, corner_segs in enumerate(active_chains):
+    #     pts: List[Point] = []
+    #     for segment in corner_segs:
+    #         segType = segment["type"]
+    #         if segType == "LINE":
+    #             p1 = segment["p1"]
+    #             pts.append(Point(p1[0], p1[1]))
+    #         elif segType == "ARC":
+    #             p0 = segment["p0"]
+    #             p1 = segment["p1"]
+    #             center = segment["center"]
+    #             radius = segment["radius"]
+    #             arcSeg = arc_to_segments(p0, p1, center, radius)
+    #             pts.extend(arcSeg)
+
+    #     if len(pts) < 2:
+    #         continue
+
+    #     raw_line = LineString([(p.x, p.y) for p in pts])
+
+    #     # 1. Side offset
+    #     offset_line: LineString
+    #     if child.cut_side in ("left", "right"):
+    #         offset = raw_line.parallel_offset(child.tool_radius, side=child.cut_side, join_style="round")
+    #         if isinstance(offset, MultiLineString):
+    #             merged = linemerge(offset)
+    #             offset_line = merged if isinstance(merged, LineString) else max(offset.geoms, key=lambda g: g.length)
+    #         elif isinstance(offset, LineString):
+    #             offset_line = offset
+    #         else:
+    #             offset_line = raw_line
+
+    #         d_same = math.hypot(offset_line.coords[0][0] - pts[0].x, offset_line.coords[0][1] - pts[0].y)
+    #         d_flip = math.hypot(offset_line.coords[-1][0] - pts[0].x, offset_line.coords[-1][1] - pts[0].y)
+    #         if d_flip < d_same:
+    #             offset_line = LineString(list(offset_line.coords)[::-1])
+    #     else:
+    #         offset_line = raw_line
+
+    #     # 2. Tangential air extension
+    #     ext_line = extend_open_line(offset_line, child.lead_extension + child.tool_radius)
+    #     toolpath_pts = [Point(x, y) for x, y in ext_line.coords]
+
+    #     if child.cut_mode == "conventional":
+    #         toolpath_pts.reverse()
+
+    #     all_master_moves.append(
+    #         PathSegment(
+    #             seg_type=SegmentType.FINISH_WALL,
+    #             points=toolpath_pts,
+    #             needs_retract_after=True,
+    #         )
+    #     )
+
+    #     # 3. Swept tool buffer
+    #     swept_tool = ext_line.buffer(child.tool_radius)
+
+    #     # Draw directly using the unified plot_hsm_pocket function
+    #     if state.cam_plot and state.cam_plot.figure:
+    #         plot_hsm_pocket(
+    #             raw_outer=pts,
+    #             poly_finish=ext_line,
+    #             center_spirals=[],
+    #             peel_moves=[],
+    #             total_swept=swept_tool,
+    #             stock_bounds=stock_bounds,
+    #             keepout_polys=parent.fixture_child.polygons,
+    #             cut_mode=child.cut_mode,
+    #             title=f"Open Path Verification — {child.op_name}",
+    #             show_legend=True,
+    #             fig=state.cam_plot.figure,
+    #             clear_fig=(c_idx == 0),
+    #         )
+
+    if state.cam_plot:
+        state.cam_plot.update()
+
+    # 4. Export unified G-code
     gcode = generate_gcode(
         master_moves=all_master_moves,
         z_top=parent.z_top,
@@ -752,11 +867,7 @@ def run_open_path_cam(parent: FaceSetupParent, child: OpenPathChild) -> None:
 
     if state.tabs and state.tab_cam:
         state.tabs.set_value(state.tab_cam)
-
-    if state.cam_plot:
-        state.cam_plot.update()
-
-# --- camGui.py: inside 5. ACTION CALLBACKS & TEMPLATE REGISTRY ---
+        ui.timer(0.05, lambda: ui.run_javascript("window.initCamPanZoom && window.initCamPanZoom()"), once=True)
 
 OPEN_PATH_TEMPLATE = OpTemplate(
     op_type=OpType.OPEN_PATH,
@@ -817,10 +928,9 @@ class AppState:
         self.picking_chains: List[List[Dict[str, Any]]] = []
         self.picking_chains_labels: List[List[str]] = []
         self.picking_textarea: Any = None
-        # self.picking_child: Optional[MachiningChild] = None
         self.picking_edges: List[str] = []
         self.picking_segments: List[Dict[str, Any]] = []
-        # self.picking_textarea: Any = None
+        self.picking_alt_chains: Dict[int, Tuple[List[Dict[str, Any]], List[str]]] = {}
 
         # UI Element handles for action callbacks
         self.cam_plot: Any = None
@@ -1336,14 +1446,33 @@ def build_plotly_figure() -> go.Figure:
 
     # 2. Draw CAD Geometry (from parent.segments if present, else fallback)
     if parent.segments:
+        # Collect all edge labels currently in the active picking session
+        active_picked_labels: set[str] = set()
+        if state.picking_child is not None:
+            for chain in state.picking_chains_labels:
+                active_picked_labels.update(chain)
+                
         for seg in parent.segments:
-            seg.prt()
-            # Safe edge identifier lookup
+            # seg.prt()
             edge_ref = str(getattr(seg, "e", None) or getattr(seg, "i", "unknown"))
-            is_selected = (parent.selected_edge_ref == edge_ref)
+            is_active_target = (parent.selected_edge_ref == edge_ref)
+            is_in_picked_range = (edge_ref in active_picked_labels)
 
-            color = "#facc15" if is_selected else "#94a3b8"
-            width = 4.5 if is_selected else 2.5
+            # Highlight style: Yellow for last-clicked, Amber for whole chain range, Slate for unselected
+            if is_active_target:
+                color = "#facc15"  # Bright Yellow
+                width = 5.0
+            elif is_in_picked_range:
+                color = "#fb923c"  # Vivid Amber for all edges in the chain!
+                width = 4.0
+            else:
+                color = "#64748b"  # Slate/grey
+                width = 2.0            # Safe edge identifier lookup
+            # edge_ref = str(getattr(seg, "e", None) or getattr(seg, "i", "unknown"))
+            # is_selected = (parent.selected_edge_ref == edge_ref)
+
+            # color = "#facc15" if is_selected else "#94a3b8"
+            # width = 4.5 if is_selected else 2.5
 
             # Endpoints coordinates
             p0x = seg.p0.x if hasattr(seg.p0, "x") else seg.p0[0]
@@ -1730,7 +1859,7 @@ def pick_open_file() -> Optional[str]:
 def main_page() -> None:
     ui.dark_mode().enable()
 
-# --- camGui.py: inside main_page() ---
+# --- camGui.py: inside main_page() -> ui.add_head_html ---
 
     ui.add_head_html("""
     <style>
@@ -1742,13 +1871,11 @@ def main_page() -> None:
         .no-stepper input[type=number] {
             -moz-appearance: textfield !important;
         }
-        /* Tighten vertical spacing between items in all dropdown menus */
         .q-menu .q-item {
             min-height: 26px !important;
             padding: 2px 8px !important;
             font-size: 13px !important;
         }
-        /* Ensure dense selects without floating labels match button heights (32px) */
         .compact-control .q-field__control {
             height: 32px !important;
             min-height: 32px !important;
@@ -1757,7 +1884,99 @@ def main_page() -> None:
             height: 32px !important;
         }
     </style>
+    <script>
+        window.initCamPanZoom = function() {
+            const container = document.getElementById('cam-viewport');
+            const target = document.getElementById('cam-zoom-content');
+            if (!container || !target) return;
+
+            let scale = 1.0, tx = 0, ty = 0;
+            let isPanning = false, startX = 0, startY = 0;
+
+            function applyTransform() {
+                target.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
+            }
+
+            window.resetCamPanZoom = function() {
+                scale = 1.0; tx = 0; ty = 0;
+                applyTransform();
+            };
+
+            // Disable browser context menu for right-click drag
+            container.oncontextmenu = (e) => e.preventDefault();
+
+            // Right-click drag pan
+            container.onmousedown = function(e) {
+                if (e.button === 2) {
+                    isPanning = true;
+                    startX = e.clientX - tx;
+                    startY = e.clientY - ty;
+                    container.style.cursor = 'grabbing';
+                }
+            };
+
+            window.addEventListener('mousemove', function(e) {
+                if (!isPanning) return;
+                tx = e.clientX - startX;
+                ty = e.clientY - startY;
+                applyTransform();
+            });
+
+            window.addEventListener('mouseup', function(e) {
+                if (e.button === 2) {
+                    isPanning = false;
+                    container.style.cursor = 'default';
+                }
+            });
+
+            // Wheel zoom centered on cursor
+            container.onwheel = function(e) {
+                e.preventDefault();
+                const rect = container.getBoundingClientRect();
+                const mouseX = e.clientX - rect.left;
+                const mouseY = e.clientY - rect.top;
+
+                const zoomFactor = e.deltaY < 0 ? 1.15 : (1 / 1.15);
+                const newScale = Math.min(Math.max(scale * zoomFactor, 0.2), 30.0);
+
+                tx = mouseX - (mouseX - tx) * (newScale / scale);
+                ty = mouseY - (mouseY - ty) * (newScale / scale);
+                scale = newScale;
+
+                applyTransform();
+            };
+        };
+    </script>
     """)
+
+    # --- camGui.py: inside main_page() ---
+
+    # ui.add_head_html("""
+    # <style>
+    #     .no-stepper input::-webkit-outer-spin-button,
+    #     .no-stepper input::-webkit-inner-spin-button {
+    #         -webkit-appearance: none !important;
+    #         margin: 0 !important;
+    #     }
+    #     .no-stepper input[type=number] {
+    #         -moz-appearance: textfield !important;
+    #     }
+    #     /* Tighten vertical spacing between items in all dropdown menus */
+    #     .q-menu .q-item {
+    #         min-height: 26px !important;
+    #         padding: 2px 8px !important;
+    #         font-size: 13px !important;
+    #     }
+    #     /* Ensure dense selects without floating labels match button heights (32px) */
+    #     .compact-control .q-field__control {
+    #         height: 32px !important;
+    #         min-height: 32px !important;
+    #     }
+    #     .compact-control .q-field__marginal {
+    #         height: 32px !important;
+    #     }
+    # </style>
+    # """)
 
     # File Handlers (Bound to Background Worker Threads)
     async def on_save_clicked() -> None:
@@ -1915,6 +2134,13 @@ def main_page() -> None:
             def on_tab_change(e: events.ValueChangeEventArguments) -> None:
                 if e.value == tab_code:
                     update_code_tab()
+                elif e.value == tab_cam:
+                    # Initialize pan/zoom listeners after Tab 2 DOM mounts
+                    ui.timer(0.05, lambda: ui.run_javascript("window.initCamPanZoom && window.initCamPanZoom()"), once=True)
+
+            # def on_tab_change(e: events.ValueChangeEventArguments) -> None:
+            #     if e.value == tab_code:
+            #         update_code_tab()
 
             tabs.on_value_change(on_tab_change)
 
@@ -1946,11 +2172,37 @@ def main_page() -> None:
                             on_click=lambda: clear_selection()
                         ).props("dense flat color=grey")
 
-                # TAB 2: Matplotlib Verification
-                with ui.tab_panel(tab_cam).classes("w-full h-full p-0 flex flex-col"):
-                    cam_plot = ui.matplotlib(figsize=(6, 4)).classes("w-full grow shadow-sm rounded-borders")
-                    cam_fig_internal = cam_plot.figure
-                    state.cam_plot = cam_plot
+                # --- camGui.py: inside with ui.tab_panels(...) -> replace TAB 2 ---
+
+                # TAB 2: Matplotlib Verification with Pan, Zoom & Autoscale
+                with ui.tab_panel(tab_cam).classes("w-full h-full p-0 flex flex-col relative overflow-hidden"):
+                    
+                    # Top toolbar with Autoscale button and controls hint
+                    with ui.row().classes("w-full justify-between items-center q-px-sm q-py-xs bg-zinc-950/80 border-b border-zinc-800 shrink-0 z-10"):
+                        with ui.row().classes("items-center gap-2"):
+                            def on_autoscale_clicked() -> None:
+                                ui.run_javascript("window.resetCamPanZoom && window.resetCamPanZoom()")
+
+                            ui.button("Autoscale View", icon="fit_screen", on_click=on_autoscale_clicked).props(
+                                "dense outline size=xs color=primary"
+                            )
+                            ui.label("Pan: Right-Click Drag  |  Zoom: Mouse Wheel").classes("text-[11px] text-zinc-400 italic font-mono")
+
+                    # Viewport Container (clips overflow and handles mouse events)
+                    with ui.element("div").classes("w-full grow overflow-hidden relative flex items-center justify-center bg-zinc-950").props("id=cam-viewport"):
+                        with ui.element("div").classes("w-full h-full flex items-center justify-center origin-center transition-none").props("id=cam-zoom-content"):
+                            cam_plot = ui.matplotlib(figsize=(8.5, 5.5)).classes("w-full h-full object-contain")
+                            cam_fig_internal = cam_plot.figure
+                            state.cam_plot = cam_plot
+
+                    # Initialize the client-side pan/zoom script when tab loads
+                    ui.timer(0.1, lambda: ui.run_javascript("window.initCamPanZoom && window.initCamPanZoom()"), once=True)
+                    
+                # # TAB 2: Matplotlib Verification
+                # with ui.tab_panel(tab_cam).classes("w-full h-full p-0 flex flex-col"):
+                #     cam_plot = ui.matplotlib(figsize=(6, 4)).classes("w-full grow shadow-sm rounded-borders")
+                #     cam_fig_internal = cam_plot.figure
+                #     state.cam_plot = cam_plot
 
                 # TAB 3: Script Output
                 with ui.tab_panel(tab_code).classes("w-full h-full p-0 flex flex-col gap-2"):
@@ -1961,7 +2213,6 @@ def main_page() -> None:
     # 7. CONTROLLER HELPERS
     # ==========================================================================
 
-        # --- cam_gui.py: inside main_page() -> 7. CONTROLLER HELPERS ---
         def update_cad_plot() -> None:
             """Updates Plotly CAD figure preserving config, scrollZoom, and camera view."""
             fig_dict = build_plotly_figure().to_plotly_json()
@@ -1997,8 +2248,107 @@ def main_page() -> None:
                 for p_idx, p in enumerate(state.parents):
                     render_parent_face_card(p_idx, p)
 
+        # --- camGui.py: inside main_page() -> 7. CONTROLLER HELPERS ---
+        def get_outer_loop_ordered_segments(parent: FaceSetupParent) -> List[Dict[str, Any]]:
+            """Extracts the ordered, chained segments forming the outermost part boundary."""
+            payload = parent.rotated_cad_data or parent.raw_cad_data
+            if not payload:
+                return [serialize_segment(s) for s in parent.segments]
 
-# --- camGui.py: inside main_page() -> 7. CONTROLLER HELPERS ---
+            from AlibreJson import chain_loop
+            for face in payload.get("entities", []):
+                if not isinstance(face, dict) or face.get("type") != "FACE":
+                    continue
+                for loop in face.get("loops", []):
+                    if loop.get("is_outer", False):
+                        edges = loop.get("edges", [])
+                        chained = chain_loop(edges, tol=0.01)
+                        out: List[Dict[str, Any]] = []
+                        for e in chained:
+                            t = e.get("type", "").upper()
+                            lbl = str(e.get("ui_label", ""))
+                            if t == "LINE":
+                                out.append({
+                                    "type": "LINE",
+                                    "label": lbl,
+                                    "p0": [round(float(e["p1"][0]), 4), round(float(e["p1"][1]), 4)],
+                                    "p1": [round(float(e["p2"][0]), 4), round(float(e["p2"][1]), 4)],
+                                })
+                            elif t in ("ARC", "CIRCLE"):
+                                c = e.get("c") or e.get("center", [0.0, 0.0])
+                                r = float(e.get("radius", 0.0))
+                                dir_val = 1 if str(e.get("direction", "CCW")).upper() in ("CCW", "1") else -1
+                                out.append({
+                                    "type": "ARC",
+                                    "label": lbl,
+                                    "p0": [round(float(e["p1"][0]), 4), round(float(e["p1"][1]), 4)],
+                                    "p1": [round(float(e["p2"][0]), 4), round(float(e["p2"][1]), 4)],
+                                    "center": [round(float(c[0]), 4), round(float(c[1]), 4)],
+                                    "radius": round(r, 4),
+                                    "direction": dir_val,
+                                })
+                        return out
+            return [serialize_segment(s) for s in parent.segments]
+
+        def get_segment_length(s: Dict[str, Any]) -> float:
+            """Calculates the Euclidean or arc length of a serialized segment."""
+            if s.get("type") == "LINE":
+                return math.hypot(s["p1"][0] - s["p0"][0], s["p1"][1] - s["p0"][1])
+            else:  # ARC
+                r = float(s.get("radius", 0.0))
+                p0, p1, c = s["p0"], s["p1"], s["center"]
+                a0 = math.atan2(p0[1] - c[1], p0[0] - c[0])
+                a1 = math.atan2(p1[1] - c[1], p1[0] - c[0])
+                sweep = abs((a1 - a0 + math.pi) % (2.0 * math.pi) - math.pi)
+                return r * sweep
+
+        def extract_loop_range(
+            parent: FaceSetupParent, start_ref: str, end_ref: str
+        ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+            """Returns (shorter_path, alternate_path) between start_ref and end_ref along the outer loop."""
+            loop_segs = get_outer_loop_ordered_segments(parent)
+            n = len(loop_segs)
+            if n < 2:
+                matching = [s for s in loop_segs if s["label"] in (start_ref, end_ref)]
+                return matching, matching
+
+            # Find indices
+            idx_start = next((i for i, s in enumerate(loop_segs) if s["label"] == start_ref), None)
+            idx_end = next((i for i, s in enumerate(loop_segs) if s["label"] == end_ref), None)
+
+            if idx_start is None or idx_end is None or idx_start == idx_end:
+                single = [s for s in loop_segs if s["label"] == start_ref]
+                return single, single
+
+            curr = 0
+
+            # Path A: Forward traversal along loop
+            fwd_path: List[Dict[str, Any]] = []
+            if idx_start is not None:
+                curr = idx_start
+            while True:
+                fwd_path.append(copy.deepcopy(loop_segs[curr]))
+                if curr == idx_end:
+                    break
+                curr = (curr + 1) % n
+
+            # Path B: Backward traversal along loop (each segment is reversed)
+            bwd_path: List[Dict[str, Any]] = []
+            if idx_start is not None:
+                curr = idx_start
+            while True:
+                bwd_path.append(reverse_segment_dict(loop_segs[curr]))
+                if curr == idx_end:
+                    break
+                curr = (curr - 1) % n
+
+            len_fwd = sum(get_segment_length(s) for s in fwd_path)
+            len_bwd = sum(get_segment_length(s) for s in bwd_path)
+
+            if len_fwd <= len_bwd:
+                return fwd_path, bwd_path
+            else:
+                return bwd_path, fwd_path
 
         def format_chains_display(chains_labels: List[List[str]]) -> str:
             """Formats multiple chains with corner headers for the dialog text area."""
@@ -2013,6 +2363,7 @@ def main_page() -> None:
                     lines.append("  (click CAD edge to start)")
             return "\n".join(lines)
 
+        # --- camGui.py: inside on_edge_clicked ---
         def on_edge_clicked(e: events.GenericEventArguments) -> None:
             if not e.args or "points" not in e.args or not e.args["points"]:
                 return
@@ -2027,97 +2378,69 @@ def main_page() -> None:
 
             # Check if an edge-picking session is currently active
             if state.picking_child is not None and state.picking_textarea is not None:
-                # 1. Prevent duplicate selection across ANY corner chain
-                for c_labels in state.picking_chains_labels:
-                    if picked_ref in c_labels:
-                        ui.notify(f"Edge [{picked_ref}] is already used.", color="warning", position="top")
-                        update_cad_plot()
-                        return
-
-                # 2. Enforce Outer Loop check for Corner Peel
+                # 1. Enforce Outer Loop check
                 if isinstance(state.picking_child, (CornerPeelChild, OpenPathChild)):
                     if not is_edge_on_outer_loop(state.active_parent, picked_ref):
                         ui.notify(f"Rejected: [{picked_ref}] is not on the outer boundary!", color="negative", position="top")
                         update_cad_plot()
                         return
 
-                # 3. Find matching segments in active parent geometry
-                matching_segs = [
-                    s for s in state.active_parent.segments
-                    if str(getattr(s, "e", None) or getattr(s, "i", "")) == picked_ref
-                ]
-                if not matching_segs:
-                    ui.notify(f"No geometric data found for edge [{picked_ref}].", color="warning", position="top")
-                    update_cad_plot()
-                    return
-
-                new_segs = [serialize_segment(s) for s in matching_segs]
-                tol = 0.05  # 50 micron connection tolerance
-
-                # Ensure at least one active chain list exists
                 if not state.picking_chains:
                     state.picking_chains.append([])
                     state.picking_chains_labels.append([])
 
                 curr_segs = state.picking_chains[-1]
                 curr_labels = state.picking_chains_labels[-1]
-                corner_num = len(state.picking_chains)
+                corner_idx = len(state.picking_chains) - 1
 
-                # 4. First edge in this corner: enters without connectivity check
-                if not curr_segs:
-                    curr_segs.extend(new_segs)
+                # Step 1: First click selects the START edge of this corner
+                if not curr_labels:
+                    matching_segs = [
+                        serialize_segment(s) for s in state.active_parent.segments
+                        if str(getattr(s, "e", None) or getattr(s, "i", "")) == picked_ref
+                    ]
+                    if not matching_segs:
+                        return
+                    curr_segs.extend(matching_segs)
                     curr_labels.append(picked_ref)
                     state.picking_textarea.value = format_chains_display(state.picking_chains_labels)
-                    ui.notify(f"Corner #{corner_num}: Started with [{picked_ref}]", color="positive", position="top")
+                    ui.notify(f"Corner #{corner_idx + 1}: Start set to [{picked_ref}]. Now click END edge.", color="info", position="top")
 
+                # Step 2: Second click selects the END edge and auto-fills the entire path!
+                elif len(curr_labels) == 1:
+                    start_ref = curr_labels[0]
+                    if picked_ref == start_ref:
+                        ui.notify(f"[{picked_ref}] is already the start edge.", color="warning", position="top")
+                        return
+
+                    chosen_path, alt_path = extract_loop_range(state.active_parent, start_ref, picked_ref)
+                    state.picking_chains[corner_idx] = chosen_path
+                    state.picking_chains_labels[corner_idx] = [s["label"] for s in chosen_path]
+
+                    # Store alternate path so the user can flip if needed
+                    state.picking_alt_chains[corner_idx] = (
+                        alt_path,
+                        [s["label"] for s in alt_path],
+                    )
+
+                    state.picking_textarea.value = format_chains_display(state.picking_chains_labels)
+                    total_len = sum(get_segment_length(s) for s in chosen_path)
+                    ui.notify(
+                        f"Corner #{corner_idx + 1}: Auto-filled {len(chosen_path)} edges ({total_len:.1f}mm). Click '⇄ Flip' to reverse route.",
+                        color="positive",
+                        position="top",
+                    )
+
+                # Step 3: Corner already has Start and End edges picked
                 else:
-                    # Current corner endpoints
-                    chain_start = curr_segs[0]["p0"]
-                    chain_end = curr_segs[-1]["p1"]
+                    ui.notify(
+                        f"Corner #{corner_idx + 1} is complete. Click '+ Next Corner' to start another, or 'Undo' to re-pick.",
+                        color="info",
+                        position="top",
+                    )
 
-                    # New edge endpoints
-                    new_start = new_segs[0]["p0"]
-                    new_end = new_segs[-1]["p1"]
-
-                    # A. Connects forward to the END
-                    if math.hypot(chain_end[0] - new_start[0], chain_end[1] - new_start[1]) <= tol:
-                        curr_segs.extend(new_segs)
-                        curr_labels.append(picked_ref)
-                        state.picking_textarea.value = format_chains_display(state.picking_chains_labels)
-                        ui.notify(f"Corner #{corner_num}: Appended [{picked_ref}] to end", color="positive", position="top")
-
-                    # B. Connects reversed to the END
-                    elif math.hypot(chain_end[0] - new_end[0], chain_end[1] - new_end[1]) <= tol:
-                        rev_segs = [reverse_segment_dict(s) for s in reversed(new_segs)]
-                        curr_segs.extend(rev_segs)
-                        curr_labels.append(picked_ref)
-                        state.picking_textarea.value = format_chains_display(state.picking_chains_labels)
-                        ui.notify(f"Corner #{corner_num}: Appended [{picked_ref}] (reversed)", color="positive", position="top")
-
-                    # C. Connects forward to the START
-                    elif math.hypot(chain_start[0] - new_end[0], chain_start[1] - new_end[1]) <= tol:
-                        state.picking_chains[-1] = new_segs + curr_segs
-                        curr_labels.insert(0, picked_ref)
-                        state.picking_textarea.value = format_chains_display(state.picking_chains_labels)
-                        ui.notify(f"Corner #{corner_num}: Prepended [{picked_ref}] to start", color="positive", position="top")
-
-                    # D. Connects reversed to the START
-                    elif math.hypot(chain_start[0] - new_start[0], chain_start[1] - new_start[1]) <= tol:
-                        rev_segs = [reverse_segment_dict(s) for s in reversed(new_segs)]
-                        state.picking_chains[-1] = rev_segs + curr_segs
-                        curr_labels.insert(0, picked_ref)
-                        state.picking_textarea.value = format_chains_display(state.picking_chains_labels)
-                        ui.notify(f"Corner #{corner_num}: Prepended [{picked_ref}] (reversed)", color="positive", position="top")
-
-                    # E. Not connected to current corner
-                    else:
-                        ui.notify(
-                            f"Rejected: [{picked_ref}] does not connect to Corner #{corner_num}! Click '+ Next Corner' to start a new corner.",
-                            color="warning",
-                            position="top"
-                        )
             update_cad_plot()
-            
+
         def clear_selection() -> None:
             state.active_parent.selected_edge_ref = None
             state.selected_edge_id = None
@@ -2171,6 +2494,7 @@ def main_page() -> None:
             state.parents.insert(new_idx, item)
             state.active_parent_idx = new_idx
             refresh_ui()
+
 
     # --------------------------------------------------------------------------
     # REUSABLE "ARE YOU SURE?" CONFIRMATION DIALOG
@@ -2584,14 +2908,26 @@ def main_page() -> None:
 
                     # 4. Custom Action Buttons
                     for action in template.actions:
-                        def on_action_click(act: ActionDef = action, p: FaceSetupParent = parent, c: MachiningChild = child) -> None:
+                        # Capture action, parent, and child in default closure arguments
+                        def on_action_click(_=None, act: ActionDef = action, p: FaceSetupParent = parent, c: MachiningChild = child) -> None:
                             if act.callback is not None:
                                 act.callback(p, c)
                             else:
                                 handle_child_action(p, c, act.action_id)
 
-                        ui.button(action.label, on_click=on_action_click).props \
-                            (f"dense outline size=xs color={action.color} icon={action.icon or ''}")
+                        ui.button(action.label, on_click=on_action_click).props(
+                            f"dense outline size=xs color={action.color} icon={action.icon or ''}"
+                        )
+                    # # 4. Custom Action Buttons
+                    # for action in template.actions:
+                    #     def on_action_click(act: ActionDef = action, p: FaceSetupParent = parent, c: MachiningChild = child) -> None:
+                    #         if act.callback is not None:
+                    #             act.callback(p, c)
+                    #         else:
+                    #             handle_child_action(p, c, act.action_id)
+
+                    #     ui.button(action.label, on_click=on_action_click).props \
+                    #         (f"dense outline size=xs color={action.color} icon={action.icon or ''}")
 
                     # 5. Advanced Settings Button
                     if template.advanced_fields:
@@ -2724,6 +3060,30 @@ def main_page() -> None:
 
                             ui.button("+ Next Corner", on_click=on_next_corner).props("dense outline size=xs color=amber icon=add")
 
+                            # ⇄ Flip Path Button (Swaps between CW and CCW paths)
+                            def on_flip_path() -> None:
+                                if not state.picking_chains:
+                                    return
+                                corner_idx = len(state.picking_chains) - 1
+                                if corner_idx not in state.picking_alt_chains:
+                                    ui.notify("No alternate route available for this corner.", color="warning")
+                                    return
+
+                                # Swap active path with alternate path
+                                alt_segs, alt_labels = state.picking_alt_chains[corner_idx]
+                                curr_segs = state.picking_chains[corner_idx]
+                                curr_labels = state.picking_chains_labels[corner_idx]
+
+                                state.picking_chains[corner_idx] = alt_segs
+                                state.picking_chains_labels[corner_idx] = alt_labels
+                                state.picking_alt_chains[corner_idx] = (curr_segs, curr_labels)
+
+                                txt_edges.value = format_chains_display(state.picking_chains_labels)
+                                total_len = sum(get_segment_length(s) for s in alt_segs)
+                                ui.notify(f"Flipped route: {len(alt_segs)} edges ({total_len:.1f}mm).", color="info")
+
+                            ui.button("⇄ Flip", on_click=on_flip_path).props("dense outline size=xs color=cyan icon=swap_horiz")
+                            
                             # Undo Button
                             def on_undo() -> None:
                                 if not state.picking_chains:
